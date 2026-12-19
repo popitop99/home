@@ -5,7 +5,7 @@ import { mountEditor } from "./editor.js";
 
 const app=document.getElementById("app"),ready=Boolean(SUPABASE_URL&&SUPABASE_PUBLISHABLE_KEY);
 let supabase=null,session=null,activeUser=null,demo=false,groups=[],group=null,screen="groups",week=monday(),view="mine",matrix=false,preview=null;
-let notice="",noticeKind="success",busy=false,clientPromise=null,authEmail="";
+let notice="",noticeKind="success",busy=false,clientPromise=null,authEmail="",selectedSwapSlot="";
 const authRedirect=()=>new URL("./",location.href).href;
 // Load the pinned, locally hosted SDK before any real authentication action.
 // Entering or restoring the demonstration must never skip initialization permanently.
@@ -87,7 +87,7 @@ async function call(action,data={}){
   const body=await r.json().catch(()=>({error:"El servicio no ha respondido correctamente."}));if(!r.ok)throw new Error(body.error||"Error de conexión.");return body;
 }
 async function loadGroups(){groups=(await call("list")).groups;}
-async function openGroup(gid,target="dashboard"){group=await call("get",{gid});week=monday();view="mine";matrix=false;screen=target;preview=null;render();}
+async function openGroup(gid,target="dashboard"){group=await call("get",{gid});week=monday();view="mine";matrix=false;selectedSwapSlot="";screen=target;preview=null;render();}
 async function enterDemo(){
   const data=demoRepo.read();if(!data.rows.length){
     const sample=await fetch("./example.json").then(r=>r.json());const config=validateConfig(sample),s=initialState(config.name,demoUsers[0],today());
@@ -115,18 +115,48 @@ function layout(content){
  app.innerHTML=`<div class="shell"><aside class="sidebar">${brand}<div class="group-switch"><span class="eyebrow">TU GRUPO</span><strong>${E(c.name)}</strong>${btn("Cambiar de grupo","groups","text-btn")}</div><nav>${nav("Calendario","dashboard","▦")}${nav("Intercambios","swaps","⇄")}${nav("Avisos","notices","♧")}${admin?'<div class="nav-label">ADMINISTRACIÓN</div>'+nav("Configurar reparto","admin","⚙"):""}</nav>${demoSelector()}<div class="profile"><span class="avatar">${E(activeUser.name[0]||"?")}</span><div><strong>${E(names(c)[group.member]||activeUser.name)}</strong><small>${admin?"Administrador/a":"Miembro"}</small></div>${btn("Salir","logout","text-btn")}</div></aside><main class="main">${demo?'<div class="demo-banner">Demostración local · cambia de persona en el menú para probar intercambios.</div>':""}${flash()}<div id="live-error" class="flash error" hidden role="alert"></div>${content}</main></div>`;
 }
 function personChip(p,c){const i=c.members.findIndex(m=>m.id===p);return `<span class="person-chip color-${Math.max(0,i)%4}">${E(names(c)[p]??p)}</span>`;}
+function pendingRequest(state,week,slot){
+ return state.requests.find(r=>r.week===week&&r.slot===slot&&r.status==="open");
+}
+function exchangeReason(state,a,w,person){
+ if(a.person!==person)return null;
+ if(w!==monday()||addDays(w,a.day)<today())return null;
+ if(!a.eligible.some(p=>p!==person))return "No hay otra persona autorizada para esta tarea.";
+ if(!a.eligible.some(p=>p!==person&&Object.hasOwn(state.links,p)))return "Falta que se una otra persona autorizada al grupo.";
+ return "";
+}
+function taskExchange(state,a,w,person,compact=false){
+ const r=pendingRequest(state,w,a.id);
+ if(r){
+   if(w===monday())return btn(addDays(w,a.day)<today()?"Solicitud vencida":compact?"Ver solicitud":"Cambio solicitado","show-request","small-btn swap-pending",`data-rid="${attr(r.id)}"`);
+   return '<span class="tag amber">Cambio solicitado</span>';
+ }
+ const reason=exchangeReason(state,a,w,person);
+ if(reason===null)return "";
+ if(reason)return compact?`<span class="swap-unavailable" title="${attr(reason)}">No disponible</span>`:`<small class="swap-unavailable">${E(reason)}</small>`;
+ return btn(compact?"Solicitar cambio":"Solicitar intercambio","start-request","small-btn swap-available",`data-slot="${attr(a.id)}"`);
+}
 function dashboard(){
- const s=group.state,c=latest(s),snap=weekView(s,week),m=group.member,plan=snap.plan,memberNames=names(snap.config),isCurrent=week===monday(),active=s.requests.filter(r=>r.week===week&&r.status==="open");
- const visible=plan.filter(a=>view==="group"||a.person===m),bs=stats(snap,balances(s,nextWeek()));
- const taskCard=a=>`<article class="task-card"><span class="task-person">${personChip(a.person,snap.config)}</span><strong>${E(a.name)}</strong><small>${a.minutes} min${a.turns>1?" · Turno "+a.turn:""}</small>${active.some(r=>r.slot===a.id)?'<span class="tag amber">Cambio solicitado</span>':isCurrent&&a.person===m&&addDays(week,a.day)>=today()?btn("Solicitar cambio","request","small-btn",`data-slot="${attr(a.id)}"`):""}</article>`;
+ const s=group.state,c=latest(s),snap=weekView(s,week),m=group.member,plan=snap.plan,isCurrent=week===monday();
+ const filterMembers=[...snap.config.members,...c.members.filter(x=>!snap.config.members.some(y=>y.id===x.id))];
+ const memberNames=Object.fromEntries(filterMembers.map(x=>[x.id,x.name]));
+ if(view.startsWith("member:")&&!filterMembers.some(x=>x.id===view.slice(7)))view="mine";
+ const selected=view==="mine"?m:view==="group"?null:view.slice(7);
+ const active=s.requests.filter(r=>r.week===week&&r.status==="open"&&plan.some(a=>a.id===r.slot&&addDays(week,a.day)>=today()));
+ const openMine=plan.filter(a=>exchangeReason(s,a,week,m)===""&&!pendingRequest(s,week,a.id));
+ const visible=plan.filter(a=>selected===null||a.person===selected),bs=stats(snap,balances(s,nextWeek()));
+ const taskCard=a=>`<article class="task-card" data-person="${attr(a.person)}"><span class="task-person">${personChip(a.person,snap.config)}</span><strong>${E(a.name)}</strong><small>${a.minutes} min${a.turns>1?" · Turno "+a.turn:""}</small>${taskExchange(s,a,week,m)}</article>`;
  const grid=`<div class="calendar-scroll"><div class="calendar-grid">${DAYS.map((d,i)=>{const a=visible.filter(a=>a.day===i),date=addDays(week,i);return `<section class="day ${date===today()?"today":""}"><header><span>${d.slice(0,3)}</span><b>${Number(date.slice(8))}</b><small>${total(a)} min</small></header><div class="day-tasks">${a.map(taskCard).join("")||'<div class="free">Sin tareas</div>'}</div></section>`;}).join("")}</div></div>`;
  const keys=[...new Set(visible.map(a=>a.task+":"+a.turn))];
- const table=`<div class="table-scroll"><table class="matrix"><thead><tr><th>Tarea</th>${DAYS.map((d,i)=>`<th>${d.slice(0,3)}<br>${short(addDays(week,i))}</th>`).join("")}</tr></thead><tbody>${keys.map(k=>{const a=visible.find(a=>a.task+":"+a.turn===k);return `<tr><th>${E(a.name)}${a.turns>1?" · T"+a.turn:""} <small>${a.minutes} min</small></th>${DAYS.map((d,i)=>{const x=visible.find(a=>a.task+":"+a.turn===k&&a.day===i);return `<td>${x?personChip(x.person,snap.config):'<span class="muted">·</span>'}</td>`;}).join("")}</tr>`;}).join("")}</tbody></table></div>`;
+ const table=`<div class="table-scroll"><table class="matrix"><thead><tr><th>Tarea</th>${DAYS.map((d,i)=>`<th>${d.slice(0,3)}<br>${short(addDays(week,i))}</th>`).join("")}</tr></thead><tbody>${keys.map(k=>{const a=visible.find(a=>a.task+":"+a.turn===k);return `<tr><th>${E(a.name)}${a.turns>1?" · T"+a.turn:""} <small>${a.minutes} min</small></th>${DAYS.map((d,i)=>{const x=visible.find(a=>a.task+":"+a.turn===k&&a.day===i);return `<td>${x?`<div class="matrix-slot" data-person="${attr(x.person)}">${personChip(x.person,snap.config)}${taskExchange(s,x,week,m,true)}</div>`:'<span class="muted">·</span>'}</td>`;}).join("")}</tr>`;}).join("")}</tbody></table></div>`;
  const amounts=bs.map((a,i)=>`<div class="balance-row"><div class="person-name"><span class="avatar color-${i%4}">${E(a.name[0])}</span><div><strong>${E(a.name)}</strong><small>Objetivo ${fmt(a.share)} %</small></div></div><div class="progress"><div class="progress-track"><div style="width:${Math.min(100,a.actual)}%"></div><i style="left:${a.share}%"></i></div><small>${fmt(a.actual)} % real · ${fmt(a.target_minutes)} min objetivo</small></div><div class="balance-numbers"><strong>${a.minutes} min</strong><small>Saldo ${a.balance>0?"+":""}${a.balance} min</small></div></div>`).join("");
- layout(header(view==="mine"?"Mis tareas":"Calendario del grupo",c.name+" · "+euroDate(week)+" – "+euroDate(addDays(week,6)),isAdmin(s,m)?btn("Configurar reparto","nav","secondary",'data-screen="admin"'):"")+
- `<div class="kpis"><div class="panel kpi"><span>Tiempo asignado</span><strong>${total(visible)} <small>min</small></strong><div>${fmt(total(visible)/60)} h esta semana</div></div><div class="panel kpi"><span>Turnos</span><strong>${visible.length}</strong><div>Actividades semanales</div></div><div class="panel kpi"><span>Intercambios abiertos</span><strong>${active.length}</strong>${btn("Ver solicitudes","nav","text-btn",'data-screen="swaps"')}</div></div>
+ const filter=(label,value)=>`<button type="button" class="${view===value?"active":""}" data-action="calendar-filter" data-view="${attr(value)}" aria-pressed="${view===value}">${E(label)}</button>`;
+ const calendarTitle=view==="mine"?"Mis tareas":view==="group"?"Calendario del grupo":"Calendario de "+(memberNames[selected]||"miembro");
+ layout(header(calendarTitle,c.name+" · "+euroDate(week)+" – "+euroDate(addDays(week,6)),isAdmin(s,m)?btn("Configurar reparto","nav","secondary",'data-screen="admin"'):"")+
+ `<div class="kpis"><div class="panel kpi"><span>Tiempo asignado</span><strong>${total(visible)} <small>min</small></strong><div>${fmt(total(visible)/60)} h esta semana</div></div><div class="panel kpi"><span>Turnos</span><strong>${visible.length}</strong><div>Actividades semanales</div></div><div class="panel kpi"><span>Intercambios abiertos</span><strong>${active.length}</strong>${btn("Gestionar intercambios","nav","text-btn",'data-screen="swaps"')}</div></div>
  <section class="panel calendar-panel"><div class="section-head"><div><h2>Semana del ${short(week)}</h2><span class="muted">${isCurrent?"Semana actual":""}</span></div><div class="calendar-controls">${btn("←","prev","icon-btn")}${btn("Hoy","today","secondary compact")}${btn("→","next","icon-btn")}</div></div>
- <div class="row"><div class="segmented">${btn("Mi calendario","mine",view==="mine"?"active":"")}${btn("Todo el grupo","group",view==="group"?"active":"")}</div><div class="segmented">${btn("Tarjetas","cards",!matrix?"active":"")}${btn("Tabla","matrix",matrix?"active":"")}</div></div>
+ <div class="calendar-filters"><div class="segmented member-filters" role="group" aria-label="Filtrar calendario">${filter("Mi calendario","mine")}${filter("Todo el grupo","group")}${filterMembers.map(x=>filter(x.name,"member:"+x.id)).join("")}</div><div class="segmented" role="group" aria-label="Formato del calendario">${btn("Tarjetas","cards",!matrix?"active":"")}${btn("Tabla","matrix",matrix?"active":"")}</div></div>
+ <div class="calendar-swap-strip"><div><strong>Intercambiar tareas</strong><p class="fine muted">${isCurrent?(openMine.length?"Puedes solicitar un cambio de tus tareas pendientes.":"Consulta tus solicitudes y ofertas. Para cambiar una tarea debe poder realizarla otro miembro que ya se haya unido."):"Los intercambios se gestionan en la semana actual. Puedes consultar cualquier otra semana."}</p></div><div class="row">${btn("Solicitar intercambio","start-request","primary compact")}${btn("Gestionar","nav","secondary compact",'data-screen="swaps"')}</div></div>
  ${!visible.length?'<div class="empty"><h3>No hay turnos asignados</h3><p>Consulta otra semana o configura el reparto.</p></div>':matrix?table:grid}</section>
  <section class="panel">${sectionHead("Equilibrio del reparto","Minutos de la semana y saldo acumulado de intercambios.")}<div class="balance-list">${amounts}</div><p class="muted fine">Un saldo positivo equivale a minutos de más respecto a la plantilla. La diferencia se incorpora al próximo cálculo.</p></section>`);
 }
@@ -153,13 +183,31 @@ function previewScreen(){
  <div class="sticky-actions">${btn("Cancelar / volver","nav","secondary",'data-screen="admin"')}${btn("Aprobar y aplicar","approve","primary")}</div>`);
 }
 function swapsScreen(){
- const s=group.state,w=monday(),snap=weekView(s,w),p=group.member,slots=new Map(snap.plan.map(a=>[a.id,a])),nn=names(snap.config),own=snap.plan.filter(a=>a.person===p&&addDays(w,a.day)>=today()),items=s.requests.filter(r=>r.week===w&&slots.has(r.slot)).reverse();
- const blocks=items.map(r=>{const a=slots.get(r.slot),possible=own.filter(x=>x.eligible.includes(r.requester)&&x.id!==a.id),can=r.status==="open"&&r.requester!==p&&a.person===r.requester&&a.eligible.includes(p)&&addDays(w,a.day)>=today(),status={open:"Abierta",accepted:"Aceptada",cancelled:"Cancelada"}[r.status];
- const offers=r.offers.map(o=>`<div class="offer"><strong>Oferta de ${E(nn[o.person])}</strong> <span class="tag neutral">${E({pending:"Pendiente",accepted:"Aceptada",rejected:"Rechazada",withdrawn:"Retirada"}[o.status])}</span><ul>${o.give.map(x=>slots.get(x)).filter(Boolean).map(b=>`<li>${DAYS[b.day]} · ${E(b.name)} (T${b.turn}, ${b.minutes} min)</li>`).join("")}</ul>${o.status==="pending"&&r.status==="open"?p===r.requester?`<div class="row">${btn("Aceptar intercambio","accept","primary compact",`data-rid="${r.id}" data-oid="${o.id}"`)}${btn("Rechazar","reject","secondary compact",`data-rid="${r.id}" data-oid="${o.id}"`)}</div>`:p===o.person?btn("Retirar oferta","withdraw","secondary compact",`data-rid="${r.id}" data-oid="${o.id}"`):"":" "}</div>`).join("");
- return `<section class="panel swap-panel"><div class="section-head"><div><span class="tag ${r.status==="open"?"amber":"neutral"}">${status}</span><h2>${E(a.name)}</h2><p class="muted">${E(nn[r.requester])} · ${DAYS[a.day]} · T${a.turn} · ${a.minutes} min</p></div>${r.requester===p&&r.status==="open"?btn("Cancelar petición","cancel","secondary compact",`data-rid="${r.id}"`):""}</div>${r.note?`<blockquote>${E(r.note)}</blockquote>`:""}${offers}
- ${can&&!r.offers.some(o=>o.person===p&&o.status==="pending")&&possible.length?`<form class="offer offer-form" data-rid="${r.id}"><h3>Proponer intercambio</h3><p class="muted">Elige una o varias tareas propias.</p><div class="offer-choices">${possible.map(b=>`<label class="check-line"><input type="checkbox" name="give" value="${attr(b.id)}">${DAYS[b.day]} · ${E(b.name)} (T${b.turn}, ${b.minutes} min)</label>`).join("")}</div><button type="submit" class="primary compact">Enviar oferta</button></form>`:can&&!possible.length?'<p class="muted">No tienes turnos compatibles.</p>':""}</section>`;
- }).join("");
- layout(header("Intercambios","Los cambios se aplican tras la aceptación del solicitante.",btn("Ver mi calendario","nav","secondary",'data-screen="dashboard"'))+(blocks||'<div class="panel empty"><h2>No hay solicitudes esta semana</h2><p>Solicita un cambio desde una de tus tareas pendientes.</p></div>'));
+ const s=group.state,w=monday(),snap=weekView(s,w),p=group.member,slots=new Map(snap.plan.map(a=>[a.id,a])),nn=names(snap.config);
+ const own=snap.plan.filter(a=>a.person===p&&addDays(w,a.day)>=today()),items=s.requests.filter(r=>r.week===w&&slots.has(r.slot)).reverse();
+ const available=own.filter(a=>exchangeReason(s,a,w,p)===""&&!pendingRequest(s,w,a.id));
+ if(!available.some(a=>a.id===selectedSwapSlot))selectedSwapSlot="";
+ const optionLabel=a=>DAYS[a.day]+" "+short(addDays(w,a.day))+" · "+a.name+(a.turns>1?" · T"+a.turn:"")+" · "+a.minutes+" min";
+ const picker=available.length?`<form id="request-form" class="exchange-form"><label>Tarea que quieres intercambiar<select name="slot" required><option value="">Selecciona un turno</option>${available.map(a=>`<option value="${attr(a.id)}" ${selectedSwapSlot===a.id?"selected":""}>${E(optionLabel(a))}</option>`).join("")}</select></label><label>Motivo (opcional)<textarea name="note" rows="2" maxlength="250" placeholder="Indica si te viene mejor otro día"></textarea></label><button type="submit" class="primary">Publicar solicitud</button></form>`:`<div class="exchange-empty"><p>${!own.length?"No tienes tareas pendientes en la semana actual.":own.every(a=>pendingRequest(s,w,a.id))?"Ya has pedido intercambiar todas tus tareas pendientes.":"No tienes otras tareas pendientes intercambiables con miembros que ya se han unido."}</p><p class="fine muted">Solo se pueden intercambiar tareas que otro miembro autorizado pueda hacer. Las solicitudes se crean para la semana actual.</p></div>`;
+ const blocks=items.map(r=>{
+  const a=slots.get(r.slot),possible=own.filter(x=>x.eligible.includes(r.requester)&&x.id!==a.id),pending=r.status==="open"&&addDays(w,a.day)>=today()&&a.person===r.requester;
+  const can=pending&&r.requester!==p&&a.eligible.includes(p),status=r.status==="open"?(pending?"Abierta":"Vencida"):{accepted:"Aceptada",cancelled:"Cancelada"}[r.status];
+  const offers=r.offers.map(o=>{
+   const offered=o.give.map(x=>slots.get(x)).filter(Boolean),offeredMinutes=total(offered);
+   const stillPossible=offered.length===o.give.length&&offered.every(b=>b.person===o.person&&b.eligible.includes(r.requester)&&addDays(w,b.day)>=today());
+   const controls=o.status==="pending"&&pending?(p===r.requester?`<div class="row">${stillPossible?btn("Aceptar intercambio","accept","primary compact",`data-rid="${attr(r.id)}" data-oid="${attr(o.id)}"`):'<span class="fine muted">Oferta ya no compatible</span>'}${btn("Rechazar","reject","secondary compact",`data-rid="${attr(r.id)}" data-oid="${attr(o.id)}"`)}</div>`:p===o.person?btn("Retirar oferta","withdraw","secondary compact",`data-rid="${attr(r.id)}" data-oid="${attr(o.id)}"`):""):"";
+   return `<div class="offer"><div class="section-head"><strong>Oferta de ${E(nn[o.person]||o.person)}</strong><span class="tag neutral">${E({pending:"Pendiente",accepted:"Aceptada",rejected:"Rechazada",withdrawn:"Retirada"}[o.status])}</span></div><p class="muted fine">A cambio ofrece ${offeredMinutes} min:</p><ul>${offered.map(b=>`<li>${E(optionLabel(b))}</li>`).join("")}</ul><p class="fine muted">Variación para quien solicita: ${offeredMinutes-a.minutes>0?"+":""}${offeredMinutes-a.minutes} min.</p>${controls}</div>`;
+  }).join("");
+  const ownRequest=r.requester===p;
+  const alreadyOffered=r.offers.some(o=>o.person===p&&o.status==="pending");
+  const offerForm=can&&!alreadyOffered&&possible.length?`<form class="offer offer-form" data-rid="${attr(r.id)}"><h3>Proponer intercambio</h3><p class="muted">Elige una o varias de tus tareas que pueda realizar ${E(nn[r.requester]||r.requester)}.</p><div class="offer-choices">${possible.map(b=>`<label class="check-line"><input type="checkbox" name="give" value="${attr(b.id)}">${E(optionLabel(b))}</label>`).join("")}</div><button type="submit" class="primary compact">Enviar oferta</button></form>`:can&&!possible.length&&!alreadyOffered?'<p class="muted">No tienes turnos compatibles para ofrecer.</p>':pending&&!ownRequest&&!a.eligible.includes(p)?'<p class="muted fine">No estás autorizado para realizar esta tarea.</p>':"";
+  return {mine:ownRequest,html:`<section class="panel swap-panel" id="exchange-${attr(r.id)}"><div class="section-head"><div><span class="tag ${pending?"amber":"neutral"}">${E(status)}</span><h2>${E(a.name)}</h2><p class="muted">${E(nn[r.requester]||r.requester)} · ${DAYS[a.day]} ${short(addDays(w,a.day))} · Turno ${a.turn} · ${a.minutes} min</p></div>${ownRequest&&r.status==="open"?btn("Cancelar petición","cancel","secondary compact",`data-rid="${attr(r.id)}"`):""}</div>${r.note?`<blockquote>${E(r.note)}</blockquote>`:""}${offers}${ownRequest&&pending&&!offers?'<p class="muted">Esperando propuestas de otros miembros.</p>':""}${offerForm}</section>`};
+ });
+ const mine=blocks.filter(b=>b.mine).map(b=>b.html).join(""),others=blocks.filter(b=>!b.mine).map(b=>b.html).join("");
+ layout(header("Intercambios","Semana del "+euroDate(w)+" al "+euroDate(addDays(w,6)),`<div class="row">${btn("Actualizar","refresh-swaps","secondary compact")}${btn("Mi calendario","my-calendar","secondary compact")}</div>`)+
+ `<section class="panel" id="new-exchange"><h2>Solicitar intercambio</h2><p class="muted fine">Los demás miembros podrán ofrecerte una o varias de sus tareas. Tú decides si aceptas.</p>${picker}</section>
+ <section class="exchange-section"><h2>Mis solicitudes</h2>${mine||'<div class="panel empty"><p>No has publicado ninguna solicitud esta semana.</p></div>'}</section>
+ <section class="exchange-section"><h2>Solicitudes de otros miembros</h2>${others||'<div class="panel empty"><p>No hay solicitudes de otros miembros esta semana.</p></div>'}</section>`);
 }
 function noticesScreen(){const a=group.state.notifications.slice().reverse();layout(header("Avisos","Solicitudes, ofertas y cambios de planificación.",btn("Marcar como leídos","read-notices"))+`<section class="panel notice-list">${a.map(n=>`<div class="notice ${n.read?"":"unread"}"><span class="tile-icon">♧</span><div><strong>${E(n.text)}</strong><small>${E(n.date)}</small></div></div>`).join("")||'<div class="empty"><h2>No tienes avisos</h2></div>'}</section>`);}
 function render(){if(!activeUser)return authScreen();if(!group||screen==="groups")return groupsScreen();if(screen==="admin")return adminScreen();if(screen==="preview")return previewScreen();if(screen==="swaps")return swapsScreen();if(screen==="notices")return noticesScreen();return dashboard();}
@@ -180,11 +228,16 @@ document.addEventListener("click",e=>{const b=e.target.closest("[data-action]");
   if(a==="open")return openGroup(b.dataset.gid);
   if(a==="nav"){screen=b.dataset.screen;if(screen!=="preview")preview=null;group=await call("get",{gid:group.id});return render();}
   if(["prev","next","today"].includes(a)){week=a==="today"?monday():addDays(week,a==="prev"?-7:7);return render();}
+  if(a==="calendar-filter"){view=b.dataset.view;return render();}
   if(a==="mine"||a==="group"){view=a;return render();}
+  if(a==="my-calendar"){view="mine";week=monday();screen="dashboard";return render();}
+  if(a==="start-request"){selectedSwapSlot=b.dataset.slot||"";screen="swaps";render();document.getElementById("new-exchange")?.scrollIntoView({block:"start"});return;}
+  if(a==="show-request"){screen="swaps";render();document.getElementById("exchange-"+b.dataset.rid)?.scrollIntoView({block:"start"});return;}
+  if(a==="refresh-swaps"){group=await call("get",{gid:group.id});return render();}
   if(a==="cards"||a==="matrix"){matrix=a==="matrix";return render();}
   if(a==="export"){const v=group.state.versions.at(-1),d={schema:1,...v.config,plan:v.plan.map(x=>({id:x.id,person:x.person}))};const url=URL.createObjectURL(new Blob([JSON.stringify(d,null,2)],{type:"application/json"})),link=document.createElement("a");link.href=url;link.download="encasa-grupo.json";link.click();setTimeout(()=>URL.revokeObjectURL(url),2000);return;}
   if(a==="approve"){const start=preview.proposal.from;await mutate("approve",{draftId:preview.draftId});preview=null;screen="dashboard";view="group";week=start;say("Planificación aprobada.");return render();}
-  if(a==="request"){const note=window.prompt("Motivo del cambio (opcional)","");if(note===null)return;await mutate("request",{slot:b.dataset.slot,note});screen="swaps";say("Solicitud publicada.");return render();}
+  
   if(["accept","reject","withdraw","cancel"].includes(a)){await mutate(a,{rid:b.dataset.rid,oid:b.dataset.oid});say(a==="accept"?"Intercambio confirmado.":"Solicitud actualizada.");return render();}
   if(a==="read-notices"){await mutate(a);return render();}
  });
@@ -207,7 +260,14 @@ document.addEventListener("submit",e=>{const f=e.target;if(f.id==="config-form")
  }
  if(f.id==="create-form"){group=await call("create",{name:d.get("name")});screen="admin";return render();}
  if(f.id==="join-form"){group=await call("join",{code:d.get("code")});screen="dashboard";week=monday();return render();}
- if(f.classList.contains("offer-form")){await mutate("offer",{rid:f.dataset.rid,give:d.getAll("give")});say("Oferta enviada.");return render();}
+ if(f.id==="request-form"){
+   const slot=String(d.get("slot")||"");if(!slot)throw new Error("Selecciona una tarea.");
+   await mutate("request",{slot,note:d.get("note")});selectedSwapSlot="";say("Solicitud publicada. Los miembros autorizados han recibido un aviso.");return render();
+ }
+ if(f.classList.contains("offer-form")){
+   const give=d.getAll("give");if(!give.length)throw new Error("Selecciona al menos una tarea para ofrecer.");
+   await mutate("offer",{rid:f.dataset.rid,give});say("Oferta enviada. La persona solicitante debe aceptarla.");return render();
+ }
  });});
 document.addEventListener("change",e=>{if(e.target.id!=="demo-user")return;guard(async()=>{activeUser=demoUsers.find(u=>u.id===e.target.value);await loadGroups();if(group&&groups.some(g=>g.id===group.id)){group=await call("get",{gid:group.id});if(!isAdmin(group.state,group.member)&&["admin","preview"].includes(screen))screen="dashboard";}else{group=null;screen="groups";}preview=null;render();});});
 setInterval(async()=>{if(!group||busy||!activeUser)return;try{const fresh=await call("get",{gid:group.id});const node=document.getElementById("notice-count");if(node){const n=fresh.state.notifications.filter(x=>!x.read).length;node.textContent=n;node.hidden=!n;}if(fresh.revision!==group.revision&&screen==="dashboard"&&!document.activeElement?.matches("input,textarea,select")){group=fresh;render();}}catch{}},30000);
