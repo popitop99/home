@@ -1,0 +1,273 @@
+{
+  "schema": 1,
+  "name": "Nuestro hogar",
+  "members": [
+    {
+      "id": "p1",
+      "name": "Persona 1",
+      "share": 25,
+      "admin": true
+    },
+    {
+      "id": "p2",
+      "name": "Persona 2",
+      "share": 25,
+      "admin": false
+    },
+    {
+      "id": "p3",
+      "name": "Persona 3",
+      "share": 25,
+      "admin": false
+    },
+    {
+      "id": "p4",
+      "name": "Persona 4",
+      "share": 25,
+      "admin": false
+    }
+  ],
+  "tasks": [
+    {
+      "id": "rumba-prep",
+      "name": "Preparar casa para Rumba",
+      "minutes": 20,
+      "eligible": [
+        "p1",
+        "p2",
+        "p3",
+        "p4"
+      ],
+      "frequency": "weekly",
+      "times": 1,
+      "days": [
+        4
+      ]
+    },
+    {
+      "id": "rumba-clean",
+      "name": "Limpiar Rumba",
+      "minutes": 15,
+      "eligible": [
+        "p1"
+      ],
+      "frequency": "weekly",
+      "times": 1,
+      "days": [
+        0
+      ]
+    },
+    {
+      "id": "cook",
+      "name": "Cocinar",
+      "minutes": 60,
+      "eligible": [
+        "p1",
+        "p2"
+      ],
+      "frequency": "weekly",
+      "times": 1,
+      "days": [
+        0,
+        2,
+        4,
+        6
+      ]
+    },
+    {
+      "id": "dish-load",
+      "name": "Llenar lavavajillas",
+      "minutes": 10,
+      "eligible": [
+        "p3",
+        "p4"
+      ],
+      "frequency": "daily",
+      "times": 2,
+      "days": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ]
+    },
+    {
+      "id": "dish-empty",
+      "name": "Vaciar lavavajillas",
+      "minutes": 10,
+      "eligible": [
+        "p3",
+        "p4"
+      ],
+      "frequency": "weekly",
+      "times": 1,
+      "days": [
+        1,
+        4
+      ]
+    },
+    {
+      "id": "wash",
+      "name": "Fregar platos y utensilios",
+      "minutes": 15,
+      "eligible": [
+        "p1",
+        "p2",
+        "p3",
+        "p4"
+      ],
+      "frequency": "daily",
+      "times": 2,
+      "days": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ]
+    },
+    {
+      "id": "surfaces",
+      "name": "Limpiar bancadas y mesa",
+      "minutes": 5,
+      "eligible": [
+        "p1",
+        "p2",
+        "p3",
+        "p4"
+      ],
+      "frequency": "daily",
+      "times": 2,
+      "days": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ]
+    },
+    {
+      "id": "water",
+      "name": "Rellenar jarras de agua",
+      "minutes": 10,
+      "eligible": [
+        "p1",
+        "p2",
+        "p3",
+        "p4"
+      ],
+      "frequency": "daily",
+      "times": 2,
+      "days": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ]
+    },
+    {
+      "id": "trash",
+      "name": "Bajar basura y reponer bolsas",
+      "minutes": 15,
+      "eligible": [
+        "p1",
+        "p4"
+      ],
+      "frequency": "daily",
+      "times": 1,
+      "days": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ]
+    },
+    {
+      "id": "shopping",
+      "name": "Compra general",
+      "minutes": 45,
+      "eligible": [
+        "p1",
+        "p2",
+        "p3",
+        "p4"
+      ],
+      "frequency": "weekly",
+      "times": 1,
+      "days": [
+        2,
+        5
+      ]
+    },
+    {
+      "id": "cat-shopping",
+      "name": "Comprar comida y arena de gatos",
+      "minutes": 30,
+      "eligible": [
+        "p2"
+      ],
+      "frequency": "weekly",
+      "times": 1,
+      "days": [
+        1,
+        4
+      ]
+    },
+    {
+      "id": "cat-litter",
+      "name": "Quitar cacas",
+      "minutes": 10,
+      "eligible": [
+        "p2",
+        "p3",
+        "p4"
+      ],
+      "frequency": "daily",
+      "times": 2,
+      "days": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ]
+    },
+    {
+      "id": "cat-food",
+      "name": "Poner comida y agua",
+      "minutes": 10,
+      "eligible": [
+        "p1",
+        "p2",
+        "p3",
+        "p4"
+      ],
+      "frequency": "daily",
+      "times": 2,
+      "days": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ]
+    }
+  ]
+}

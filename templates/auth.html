@@ -1,0 +1,15 @@
+{% extends "base.html" %}{% block title %}{{ 'Crear cuenta' if mode=='register' else 'Entrar' }}{% endblock %}
+{% block content %}
+<div class="auth-layout">
+  <section class="auth-hero"><div class="illustration"><svg viewBox="0 0 340 240" role="img" aria-label="Ilustración de una casa con calendario"><rect x="22" y="12" width="296" height="215" rx="28" fill="#e1ede0"/><path d="M75 110 169 42 264 110V205H75Z" fill="#fdf9f1" stroke="#326452" stroke-width="4" stroke-linejoin="round"/><rect x="107" y="119" width="124" height="75" rx="9" fill="#fff" stroke="#326452" stroke-width="3"/><path d="M107 140h124M128 113v15m80-15v15" stroke="#326452" stroke-width="4" stroke-linecap="round"/><g fill="#e4a95c"><circle cx="130" cy="155" r="6"/><circle cx="156" cy="155" r="6"/><circle cx="182" cy="155" r="6"/><circle cx="208" cy="155" r="6"/></g><g fill="#78a892"><circle cx="130" cy="176" r="6"/><circle cx="156" cy="176" r="6"/><circle cx="182" cy="176" r="6"/><circle cx="208" cy="176" r="6"/></g><path d="M263 186q-20-24 0-48q19 24 0 48m0 0q28-28 37-6q-18 17-37 6" fill="#78a892" stroke="#326452" stroke-width="2"/><path d="M250 185h26l-4 23h-18Z" fill="#dc9559"/></svg></div><h1>Una casa,<br>un equipo.</h1><p>Organiza las tareas, reparte el tiempo de forma justa y coordina los cambios con quienes comparten tu hogar.</p></section>
+  <section class="panel auth-card"><h2>{{ 'Crea tu cuenta' if mode=='register' else 'Bienvenido/a' }}</h2><p class="muted">{{ 'Únete a un grupo o crea el tuyo.' if mode=='register' else 'Accede a tus tareas y a tu grupo.' }}</p>
+    <form method="post" class="stack"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    {% if mode=='register' %}<label>Nombre<input name="name" autocomplete="name" required maxlength="60" placeholder="Tu nombre"></label>{% endif %}
+    <label>Usuario o correo<input name="username" autocomplete="username" required maxlength="100" placeholder="nombre o correo"></label>
+    <label>Contraseña<input type="password" name="password" autocomplete="{{ 'new-password' if mode=='register' else 'current-password' }}" required {% if mode=='register' %}minlength="10"{% endif %} maxlength="256"></label>
+    {% if mode=='register' %}<small class="muted">Al menos 10 caracteres.</small>{% endif %}
+    <button class="primary" type="submit">{{ 'Crear cuenta' if mode=='register' else 'Iniciar sesión' }}</button></form>
+    <p class="auth-bottom">{% if mode=='register' %}¿Ya tienes cuenta? <a href="{{ url_for('login') }}">Entra aquí</a>{% else %}¿No tienes cuenta? <a href="{{ url_for('register') }}">Regístrate</a>{% endif %}</p>
+  </section>
+</div>
+{% endblock %}

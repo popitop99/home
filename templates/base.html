@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="es">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{% block title %}EnCasa{% endblock %} · EnCasa</title><link rel="stylesheet" href="{{ url_for('static',filename='style.css') }}"><script defer src="{{ url_for('static',filename='app.js') }}"></script></head>
+<body>
+{% if gid is defined %}
+<div class="shell">
+  <aside class="sidebar">
+    <a class="brand" href="{{ url_for('groups') }}"><span class="logo">⌂</span><span>EnCasa<small>ORGANIZACIÓN DEL HOGAR</small></span></a>
+    <div class="group-switch"><span class="eyebrow">TU GRUPO</span><strong>{{ group.name }}</strong><a href="{{ url_for('groups') }}">Cambiar de grupo ↗</a></div>
+    <nav>
+      <a class="{{ 'selected' if request.endpoint=='dashboard' and request.args.get('view','mine')=='mine' }}" href="{{ url_for('dashboard',gid=gid,view='mine') }}"><span>☷</span> Mis tareas</a>
+      <a class="{{ 'selected' if request.endpoint=='dashboard' and request.args.get('view')=='group' }}" href="{{ url_for('dashboard',gid=gid,view='group') }}"><span>▦</span> Calendario del grupo</a>
+      <a class="{{ 'selected' if request.endpoint=='swaps' }}" href="{{ url_for('swaps',gid=gid) }}"><span>⇄</span> Intercambios</a>
+      <a class="{{ 'selected' if request.endpoint=='notifications' }}" href="{{ url_for('notifications',gid=gid) }}"><span>♧</span> Avisos <b class="notice-number" data-count-url="{{ url_for('count_notifications',gid=gid) }}" {{ 'hidden' if not unread }}>{{ unread }}</b></a>
+      {% if is_admin %}<div class="nav-label">ADMINISTRACIÓN</div><a class="{{ 'selected' if request.endpoint in ['configure','preview'] }}" href="{{ url_for('configure',gid=gid) }}"><span>⚙</span> Configurar reparto</a>{% endif %}
+    </nav>
+    <div class="profile"><span class="avatar">{{ g.user.name[:1]|upper }}</span><div><strong>{{ g.user.name }}</strong><small>{{ 'Administrador/a' if is_admin else 'Miembro' }}</small></div><form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf" value="{{ csrf_token() }}"><button class="text-btn" type="submit" title="Cerrar sesión">Salir</button></form></div>
+  </aside>
+  <main class="main">
+{% else %}
+  <header class="topbar"><a class="brand" href="{{ url_for('index') }}"><span class="logo">⌂</span><span>EnCasa</span></a>{% if g.user %}<form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf" value="{{ csrf_token() }}"><button class="secondary">Cerrar sesión</button></form>{% endif %}</header>
+  <main class="standalone">
+{% endif %}
+  {% for category,message in get_flashed_messages(with_categories=true) %}<div role="status" class="flash {{ category }}">{{ message }}</div>{% endfor %}
+  {% block content %}{% endblock %}
+  </main>
+{% if gid is defined %}</div>{% endif %}
+</body></html>
