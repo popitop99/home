@@ -92,20 +92,107 @@ export function validatePlan(c,raw){
   ensure(seen.size===slots.size,"La planificación debe asignar todos los turnos exactamente una vez.");
   return result.sort((a,b)=>a.day-b.day);
 }
-export function weekView(s,w){if(s.weeks[w])return clone(s.weeks[w]);const v=s.versions.filter(v=>v.from<=w).at(-1);return v?{config:clone(v.config),base:clone(v.plan),plan:clone(v.plan)}:{config:clone(s.versions[0].config),base:[],plan:[]};}
-export function balances(s,before){const b={};for(const [w,snap] of Object.entries(s.weeks)){if(w>=before)continue;for(const a of snap.plan)b[a.person]=(b[a.person]??0)+a.minutes;for(const a of snap.base)b[a.person]=(b[a.person]??0)-a.minutes;}return b;}
+// Calendar weeks, including persisted exchanges and deterministic compensation.
+// A historical week always uses the target percentages in force for that week.
+export const EXCHANGE_WEEKS=12;
+export const lastExchangeWeek=(now=today())=>addDays(monday(now),EXCHANGE_WEEKS*7);
+function cleanBalance(b){return dict(Object.entries(b).map(([p,n])=>[p,Math.round(n*1e6)/1e6]).filter(([,n])=>Math.abs(n)>1e-6));}
+function template(s,w){
+ const v=s.versions.filter(v=>v.from<=w).at(-1);
+ return v?{config:v.config,base:v.plan,plan:v.plan}:{config:s.versions[0].config,base:[],plan:[]};
+}
+function accrue(balance,snap){
+ const b={...balance},load=totals(snap.plan,snap.config.members),total=Object.values(load).reduce((sum,n)=>sum+n,0);
+ for(const m of snap.config.members)b[m.id]=(b[m.id]??0)+(load[m.id]??0)-total*m.share/100;
+ return cleanBalance(b);
+}
+function pickCompensation(snap,balance){
+ if(!snap.base.length)return snap.base;
+ const goal=targets(snap.config),score=plan=>{
+  const load=totals(plan,snap.config.members);
+  return snap.config.members.reduce((n,m)=>n+((balance[m.id]??0)+load[m.id]-goal[m.id])**2,0);
+ };
+ const alternative=allocate(snap.config,snap.base,balance);
+ return score(alternative)<score(snap.base)-1e-7?alternative:snap.base;
+}
+// One pass for all weeks displayed: do not store ordinary generated weeks or
+// alter previously confirmed exchanges. The same state always gives the same plan.
+export function weekTimeline(s,first,last=first){
+ const out=new Map(),initial=s.versions[0].from,start=first<initial?first:initial;
+ let balance={};
+ const memo=new Map();
+ for(let w=start;w<=last;w=addDays(w,7)){
+  let snap=s.weeks[w]||template(s,w);
+  const before=balance;
+  if(!s.weeks[w]&&s.compensationFrom&&w>=s.compensationFrom&&snap.base.length){
+   // The baseline and cumulative balance uniquely determine the candidate.
+   const version=s.versions.filter(v=>v.from<=w).at(-1);
+   const key=version.from+"|"+JSON.stringify(snap.config.members.map(m=>before[m.id]??0));
+   if(!memo.has(key))memo.set(key,pickCompensation(snap,before));
+   snap={...snap,plan:memo.get(key)};
+  }
+  balance=accrue(before,snap);
+  if(w>=first)out.set(w,{snap:clone(snap),before:{...before},after:{...balance}});
+ }
+ return out;
+}
+export function weekView(s,w){return weekTimeline(s,w).get(w).snap;}
+export function balances(s,before){return weekTimeline(s,before).get(before).before;}
 export function stats(snap,balance={}){const load=totals(snap.plan,snap.config.members),goal=targets(snap.config),total=Object.values(load).reduce((s,n)=>s+n,0);return snap.config.members.map(m=>({id:m.id,name:m.name,share:m.share,minutes:load[m.id],actual:total?100*load[m.id]/total:0,target_minutes:goal[m.id],diff:load[m.id]-goal[m.id],balance:balance[m.id]??0}));}
 export function changes(a,b){const x=new Map(a.map(v=>[v.id,v])),y=new Map(b.map(v=>[v.id,v]));return unique([...x.keys(),...y.keys()]).flatMap(sid=>JSON.stringify(x.get(sid))!==JSON.stringify(y.get(sid))?[{before:x.get(sid)??null,after:y.get(sid)??null}]:[]);}
-export function initialState(name,user,now){const c={name:clean(name,"Nombre del grupo"),members:[{id:"p1",name:clean(user.name||"Persona 1","Nombre",60),share:100,admin:true}],tasks:[],pins:{}};return {owner:"p1",links:{p1:user.id},invites:{},versions:[{from:monday(now),config:c,plan:[]}],weeks:{},requests:[],notifications:[]};}
+export function initialState(name,user,now){const c={name:clean(name,"Nombre del grupo"),members:[{id:"p1",name:clean(user.name||"Persona 1","Nombre",60),share:100,admin:true}],tasks:[],pins:{}};return {owner:"p1",links:{p1:user.id},invites:{},versions:[{from:monday(now),config:c,plan:[]}],weeks:{},compensationFrom:null,requests:[],notifications:[]};}
 function notify(s,recipients,text,now){for(const person of unique(recipients)){if(own(s.links,person))s.notifications.push({id:id(),person,text,date:now,read:false});}s.notifications=s.notifications.slice(-3000);}
 function sanitize(row,p){const s=clone(row.state);s.links=dict(Object.keys(s.links).map(p=>[p,true]));if(!isAdmin(s,p))s.invites={};s.notifications=s.notifications.filter(n=>n.person===p);s.requests.forEach(r=>{r.offers=r.offers.filter(o=>r.requester===p||o.person===p);});return {id:row.id,revision:row.revision,member:p,state:s};}
 const slotMap=snap=>new Map(snap.plan.map(a=>[a.id,a]));
 const available=(a,w,now)=>addDays(w,a.day)>=now;
-function checkOffer(s,r,person,give,now){const snap=weekView(s,r.week),slots=slotMap(snap),a=slots.get(r.slot),asker=r.requester;
-  ensure(a&&a.person===asker&&person!==asker&&a.eligible.includes(person)&&available(a,r.week,now),"La tarea solicitada ha cambiado o ya ha pasado.");
-  ensure(Array.isArray(give)&&give.length>0&&give.length<=500&&give.length===unique(give).length,"Selecciona una o varias tareas propias.");
-  const other=give.map(x=>slots.get(x));ensure(other.every(b=>b&&b.id!==a.id&&b.person===person&&b.eligible.includes(asker)&&available(b,r.week,now)),"Alguna tarea ofrecida ha cambiado o no es compatible.");
-  return {snap,a,other};
+export const refKey=r=>r.week+"|"+r.slot;
+export function offerRefs(give,defaultWeek){return give.map(x=>typeof x==="string"?{week:defaultWeek,slot:x}:x);}
+function validWeek(w,now){
+ ensure(typeof w==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(w),"Semana no válida.");
+ const d=new Date(w+"T12:00:00Z");
+ ensure(!Number.isNaN(d.valueOf())&&d.toISOString().slice(0,10)===w&&monday(w)===w,"Selecciona una semana válida.");
+ ensure(w>=monday(now)&&w<=lastExchangeWeek(now),"Puedes intercambiar turnos pendientes de las próximas 12 semanas.");
+ return w;
+}
+function checkedRefs(give,defaultWeek,now){
+ ensure(Array.isArray(give)&&give.length>0&&give.length<=500,"Selecciona una o varias tareas propias.");
+ const refs=offerRefs(give,defaultWeek);
+ for(const ref of refs){ensure(record(ref)&&typeof ref.slot==="string"&&ref.slot.length<=100,"Turno no válido.");validWeek(ref.week,now);}
+ ensure(unique(refs.map(refKey)).length===refs.length,"No repitas un mismo turno.");
+ return refs.map(({week,slot})=>({week,slot}));
+}
+function checkOffer(s,r,person,give,now){
+ validWeek(r.week,now);
+ const refs=checkedRefs(give,r.week,now),requested={week:r.week,slot:r.slot},asker=r.requester;
+ const weeks=unique([r.week,...refs.map(x=>x.week)]).sort();
+ const timeline=weekTimeline(s,weeks[0],weeks.at(-1)),snaps=new Map(weeks.map(w=>[w,timeline.get(w).snap]));
+ const snap=snaps.get(r.week),a=slotMap(snap).get(r.slot);
+ ensure(a&&a.person===asker&&person!==asker&&a.eligible.includes(person)&&available(a,r.week,now),"La tarea solicitada ha cambiado o ya ha pasado.");
+ const other=refs.map(ref=>({ref,task:slotMap(snaps.get(ref.week)).get(ref.slot)}));
+ ensure(other.every(({ref,task:b})=>b&&refKey(ref)!==refKey(requested)&&b.person===person&&b.eligible.includes(asker)&&available(b,ref.week,now)),"Alguna tarea ofrecida ha cambiado, ya ha pasado o no es compatible.");
+ return {snap,a,other,refs,snaps};
+}
+function acceptedWeeks(s){
+ return unique(s.requests.filter(r=>r.status==="accepted").flatMap(r=>[r.week,...offerRefs(r.offers.find(o=>o.status==="accepted")?.give||[],r.week).map(x=>x.week)]));
+}
+function invalidateRequests(s,now){
+ // A new compensation may change unconfirmed requests. Close only ones
+ // whose assignments are no longer valid, and tell the affected members.
+ const open=s.requests.filter(r=>r.status==="open"&&r.week>=monday(now));
+ if(!open.length)return;
+ const refs=open.flatMap(r=>[r.week,...r.offers.filter(o=>o.status==="pending").flatMap(o=>offerRefs(o.give,r.week).map(x=>x.week))]).filter(w=>w>=monday(now)&&w<=lastExchangeWeek(now));
+ if(!refs.length)return;
+ refs.sort(); const timeline=weekTimeline(s,refs[0],refs.at(-1));
+ const find=(w,slot)=>timeline.get(w)?.snap.plan.find(a=>a.id===slot);
+ for(const r of open){
+  const a=find(r.week,r.slot);
+  if(!a||a.person!==r.requester){r.status="cancelled";notify(s,[r.requester,...r.offers.filter(o=>o.status==="pending").map(o=>o.person)],"Solicitud cerrada porque el turno ha cambiado.",now);continue;}
+  for(const o of r.offers.filter(o=>o.status==="pending")){
+   if(!a.eligible.includes(o.person)||offerRefs(o.give,r.week).some(ref=>{const b=find(ref.week,ref.slot);return !b||b.person!==o.person||!b.eligible.includes(r.requester)||!available(b,ref.week,now);})){
+    o.status="rejected";notify(s,[r.requester,o.person],"Oferta cerrada porque uno de los turnos ya no está disponible.",now);
+   }
+  }
+ }
 }
 export function prepare(s,p,raw,useImported,now){
   ensure(isAdmin(s,p),"Solo administradores.",403);
@@ -113,18 +200,24 @@ export function prepare(s,p,raw,useImported,now){
   ensure(Object.keys(s.links).every(p=>nm.has(p)),"No se pueden eliminar cuentas vinculadas.");
   nm.get(s.owner).admin=true;
   if(p!==s.owner)ensure(c.members.every(m=>m.admin===(old.members.find(x=>x.id===m.id)?.admin??false)),"Solo el propietario puede nombrar administradores.",403);
-  const effective=s.versions.some(v=>v.plan.length)?nextWeek(now):monday(now);
+  let effective=s.versions.some(v=>v.plan.length)?nextWeek(now):monday(now);
+  // New administrative plans never overwrite agreed exchanges.
+  const protectedUntil=acceptedWeeks(s).filter(w=>w>=effective).sort().at(-1)||null;
+  if(protectedUntil)effective=addDays(protectedUntil,7);
   const oldSnap=weekView(s,effective),base=useImported&&raw.plan?validatePlan(c,raw.plan):allocate(c,oldSnap.base),balance=balances(s,effective);
-  const plan=Object.values(balance).some(Boolean)?allocate(c,base,balance):clone(base);
-  return {config:c,base,plan,from:effective,balance,oldNames:names(oldSnap.config),newNames:names(c),beforeStats:stats(oldSnap),afterStats:stats({config:c,plan},balance),baseStats:stats({config:c,plan:base}),diff:changes(oldSnap.plan,plan),baseDiff:changes(oldSnap.base,base)};
+  const hadPlan=s.versions.some(v=>v.plan.length),compensate=Boolean(s.compensationFrom||hadPlan||Object.values(balance).some(Boolean));
+  const plan=compensate?pickCompensation({config:c,base,plan:base},balance):clone(base);
+  return {config:c,base,plan,from:effective,balance,compensate,protectedUntil,cancelledRequests:s.requests.filter(r=>r.status==="open"&&r.week>=effective).length,oldNames:names(oldSnap.config),newNames:names(c),beforeStats:stats(oldSnap),afterStats:stats({config:c,plan},balance),baseStats:stats({config:c,plan:base}),diff:changes(oldSnap.plan,plan),baseDiff:changes(oldSnap.base,base)};
 }
 function applyProposal(s,p,now){const start=p.from;ensure(start>=monday(now),"La propuesta ha caducado. Vuelve a calcular.");
   s.versions=s.versions.filter(v=>v.from<start);s.versions.push({from:start,config:p.config,plan:p.base});
   s.weeks=dict(Object.entries(s.weeks).filter(([w])=>w<start));
-  if(changes(p.plan,p.base).length)s.weeks[start]={config:p.config,base:p.base,plan:p.plan};
+  if(p.compensate||changes(p.plan,p.base).length)s.weeks[start]={config:p.config,base:p.base,plan:p.plan};
+  if(p.compensate)s.compensationFrom=s.compensationFrom&&s.compensationFrom<start?s.compensationFrom:start;
   for(const m of p.config.members){if(!own(s.links,m.id)&&!own(s.invites,m.id))s.invites[m.id]=id();}
   s.invites=dict(Object.entries(s.invites).filter(([mid])=>p.config.members.some(m=>m.id===mid)&&!own(s.links,mid)));
-  for(const r of s.requests){if(r.week>=start&&r.status==="open")r.status="cancelled";}
+  for(const r of s.requests){if(r.week>=start&&r.status==="open"){r.status="cancelled";notify(s,[r.requester,...r.offers.filter(o=>o.status==="pending").map(o=>o.person)],"Solicitud cancelada por la nueva planificación.",now);}}
+  invalidateRequests(s,now);
   notify(s,Object.keys(s.links),"Nueva planificación aprobada desde el "+start+".",now);
 }
 /** Each mutating action uses an optimistic revision check, even for joining via invite. */
@@ -149,30 +242,38 @@ export async function dispatch(repo,user,req,now=today()){
     applyProposal(s,d.payload,now);return sanitize(await repo.update(row,s),p);
   }
   if(req.action==="read-notices"){s.notifications.forEach(n=>{if(n.person===p)n.read=true;});return sanitize(await repo.update(row,s),p);}
-  const w=monday(now);
   if(req.action==="request"){
+    const w=validWeek(req.week??monday(now),now);
     const snap=weekView(s,w),a=slotMap(snap).get(req.slot);ensure(a&&a.person===p&&available(a,w,now),"Solo puedes solicitar cambios de tus tareas pendientes.");
     ensure(!s.requests.some(r=>r.week===w&&r.slot===a.id&&r.status==="open"),"Ya existe una petición para este turno.");
     const recipients=a.eligible.filter(x=>x!==p&&own(s.links,x));ensure(recipients.length,"Ningún otro miembro vinculado puede hacer esta tarea.");
     s.requests.push({id:id(),week:w,slot:a.id,requester:p,status:"open",note:typeof req.note==="string"?req.note.trim().slice(0,250):"",offers:[]});
-    notify(s,recipients,names(snap.config)[p]+" solicita cambiar «"+a.name+"» ("+DAYS[a.day]+").",now);
+    notify(s,recipients,names(snap.config)[p]+" solicita cambiar «"+a.name+"» ("+addDays(w,a.day)+").",now);
     return sanitize(await repo.update(row,s),p);
   }
-  const r=s.requests.find(r=>r.id===req.rid);ensure(r&&r.status==="open"&&r.week===w,"Solicitud no disponible.",409);
+  const r=s.requests.find(r=>r.id===req.rid);ensure(r&&r.status==="open"&&r.week>=monday(now)&&r.week<=lastExchangeWeek(now),"Solicitud no disponible.",409);
   if(req.action==="cancel"){
     ensure(r.requester===p,"No puedes cancelar esta petición.",403);r.status="cancelled";notify(s,r.offers.filter(o=>o.status==="pending").map(o=>o.person),"Solicitud de intercambio cancelada.",now);
   }else if(req.action==="offer"){
-    const {snap,a}=checkOffer(s,r,p,req.give,now);ensure(!r.offers.some(o=>o.person===p&&o.status==="pending"),"Ya tienes una oferta pendiente.");
-    r.offers.push({id:id(),person:p,give:req.give,status:"pending"});notify(s,[r.requester],names(snap.config)[p]+" ha propuesto un intercambio para «"+a.name+"».",now);
+    const {snap,a,refs}=checkOffer(s,r,p,req.give,now);ensure(!r.offers.some(o=>o.person===p&&o.status==="pending"),"Ya tienes una oferta pendiente.");
+    r.offers.push({id:id(),person:p,give:refs,status:"pending"});notify(s,[r.requester],names(snap.config)[p]+" ha propuesto un intercambio para «"+a.name+"».",now);
   }else if(["accept","reject","withdraw"].includes(req.action)){
     const o=r.offers.find(o=>o.id===req.oid);ensure(o&&o.status==="pending","Oferta no disponible.",409);
     if(req.action==="withdraw"){ensure(o.person===p,"No puedes retirar esta oferta.",403);o.status="withdrawn";notify(s,[r.requester],"Oferta retirada.",now);}
     else{ensure(r.requester===p,"Solo el solicitante puede aceptar o rechazar.",403);
       if(req.action==="reject"){o.status="rejected";notify(s,[o.person],"Tu oferta ha sido rechazada.",now);}
-      else{const {snap,a,other}=checkOffer(s,r,o.person,o.give,now);
-        a.person=o.person;for(const b of other)b.person=p;s.weeks[w]=snap;r.status="accepted";o.status="accepted";
-        const affected=new Set([a.id,...o.give]);for(const x of s.requests){if(x.week===w&&x.status==="open"&&affected.has(x.slot)){x.status="cancelled";notify(s,[x.requester],"Solicitud cerrada porque el turno ha cambiado.",now);}}
-        r.offers.forEach(x=>{if(x.status==="pending")x.status="rejected";});notify(s,[o.person,p],"Intercambio confirmado. Se actualiza la semana "+w+".",now);}
+      else{
+        const {a,other,snaps}=checkOffer(s,r,o.person,o.give,now);
+        a.person=o.person;for(const {task} of other)task.person=p;
+        for(const [w,snap] of snaps)s.weeks[w]={...snap,locked:true};
+        r.status="accepted";o.status="accepted";r.offers.forEach(x=>{if(x.status==="pending")x.status="rejected";});
+        const touched=[...snaps.keys()].sort(),from=addDays(touched.at(-1),7);
+        // Keep the agreed weeks intact. Compensation begins after the last
+        // exchanged week, with any earlier active balance schedule preserved.
+        s.compensationFrom=s.compensationFrom&&s.compensationFrom<from?s.compensationFrom:from;
+        invalidateRequests(s,now);
+        notify(s,[o.person,p],"Intercambio confirmado. Semanas actualizadas: "+touched.join(", ")+". El saldo se compensará en las siguientes semanas.",now);
+      }
     }
   }else fail("Acción desconocida.",404);
   return sanitize(await repo.update(row,s),p);
