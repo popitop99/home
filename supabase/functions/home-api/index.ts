@@ -2,7 +2,10 @@ import { createClient } from "npm:@supabase/supabase-js@2.49.4";
 import { dispatch, Problem } from "./domain.mjs";
 
 const url = Deno.env.get("SUPABASE_URL")!;
-const roleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+// Prefer the modern secret API key, retaining compatibility with older projects.
+const secretKeys = JSON.parse(Deno.env.get("SUPABASE_SECRET_KEYS") || "{}");
+const roleKey = secretKeys.default || Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+if (!roleKey) throw new Error("Missing backend API key");
 const supabase = createClient(url, roleKey, { auth: { persistSession: false, autoRefreshToken: false } });
 const uidRE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const validId = (id: unknown) => typeof id === "string" && uidRE.test(id);
