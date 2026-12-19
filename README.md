@@ -1,4 +1,40 @@
-# EnCasa · Reparto de tareas del hogar
+# EnCasa · Gestor de tareas del hogar
+
+## Versión para GitHub Pages (recomendada)
+
+La interfaz está en [docs/](docs/) y está preparada para publicarse como sitio estático en **https://popitop99.github.io/home/**. Los datos compartidos se guardan en **Supabase (PostgreSQL + Auth + Edge Function)**, no en archivos del repositorio. La aplicación original Flask/SQLite se mantiene como respaldo para ejecución local.
+
+### Publicar la interfaz
+
+En GitHub: **Settings → Pages → Deploy from a branch → main → /docs → Save**. El proceso de publicación puede tardar unos minutos. La carpeta `docs` no requiere compilación. También puede probarse con `python -m http.server 8000 --directory docs` y http://localhost:8000.
+
+La web incluye un **modo demostración local**, con un grupo ficticio de cuatro personas y las tareas de ejemplo. Permite cambiar de persona para comprobar las invitaciones, intercambios, roles y aprobación. No es una base multiusuario real.
+
+### Conectar Supabase para el uso multiusuario
+
+1. Crea un proyecto Supabase en tu cuenta.
+2. En SQL Editor ejecuta [supabase/schema.sql](supabase/schema.sql). Crea dos tablas con RLS habilitado, sin permisos de acceso directo desde usuarios del navegador.
+3. Despliega la función `home-api` incluida en [supabase/functions/home-api/](supabase/functions/home-api/), con los dos archivos `index.ts` y `domain.mjs`. Si usas la CLI: `supabase link --project-ref TU_REFERENCIA` y `supabase functions deploy home-api --no-verify-jwt`. La función valida **explícitamente** el JWT de cada usuario con Supabase Auth antes de acceder a los datos. No desactives esa validación interna.
+4. En Supabase → Authentication → URL Configuration, establece Site URL `https://popitop99.github.io/home/` y añade esa misma dirección a Redirect URLs. La autenticación utiliza correo electrónico y contraseña; si está activada la confirmación de correo, habrá que verificarlo. Configura SMTP propio si necesitas enviar correos de registro a muchos usuarios.
+5. Edita [docs/config.js](docs/config.js) con la URL del proyecto y la clave **publishable** (o la antigua clave anon). Esas dos configuraciones son públicas por diseño. **Nunca** subas una clave secret, service_role o credenciales de base de datos a GitHub.
+6. Comprueba en la web que se pueden registrar dos cuentas, crear y compartir un grupo y confirmar intercambios entre ellas.
+
+La Edge Function almacena grupos y borradores privados, valida permisos, calcula la propuesta en el servidor, y emplea revisiones para impedir que dos cambios simultáneos se sobrescriban. Los avisos internos se revisan cada 30 segundos. No hay aún correo de avisos de tareas, WhatsApp ni notificaciones push.
+
+**Seguridad:** el origen de producción de la función está limitado en CORS a `https://popitop99.github.io` (y localhost para pruebas); la función requiere sesión validada y pertenencia al grupo en todas las operaciones. Los códigos de invitación son aleatorios de un solo uso, la configuración privada nunca vive en GitHub. Mantén copias de seguridad y revisa autenticación, límites de peticiones y seguridad antes de abrirlo al público a gran escala.
+
+### Verificación local
+
+```bash
+node --test tests/pages.test.mjs
+python -m unittest discover -s tests -v
+```
+
+Las pruebas JavaScript ejercitan el motor compartido, el rechazo de accesos no autorizados, código de invitación de un solo uso, caducidad de borradores y compensación semanal. La copia del motor en `docs/domain.mjs` se usa exclusivamente por la demostración y para mostrar la planificación; la API utiliza la copia de servidor. Si modificas el dominio, copia ambos archivos.
+
+---
+
+## Versión original Flask (alternativa local)
 
 Aplicación web en español para organizar tareas domésticas entre varios grupos de personas, con una base de datos común y reparto proporcional en minutos. Primera versión (MVP).
 
