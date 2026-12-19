@@ -5,7 +5,48 @@ import { mountEditor } from "./editor.js";
 
 const app=document.getElementById("app"),ready=Boolean(SUPABASE_URL&&SUPABASE_PUBLISHABLE_KEY);
 let supabase=null,session=null,activeUser=null,demo=false,groups=[],group=null,screen="groups",week=monday(),view="mine",matrix=false,preview=null;
-let notice="",noticeKind="success",busy=false;
+let notice="",noticeKind="success",busy=false,clientPromise=null,authEmail="";
+const authRedirect=()=>new URL("./",location.href).href;
+// Load the pinned, locally hosted SDK before any real authentication action.
+// Entering or restoring the demonstration must never skip initialization permanently.
+async function authClient(){
+  if(!ready)throw new Error("La conexión con Supabase aún no está configurada.");
+  if(supabase)return supabase;
+  if(!clientPromise)clientPromise=(async()=>{
+    if(!window.supabase?.createClient){
+      await new Promise((resolve,reject)=>{
+        const script=document.createElement("script");
+        const timer=setTimeout(()=>{script.remove();reject(new Error("No se pudo cargar el servicio de acceso. Inténtalo de nuevo."));},12000);
+        script.src=new URL("./vendor/supabase-2.49.4/supabase.js",import.meta.url).href;
+        script.onload=()=>{clearTimeout(timer);resolve();};
+        script.onerror=()=>{clearTimeout(timer);script.remove();reject(new Error("No se pudo cargar el servicio de acceso. Inténtalo de nuevo."));};
+        document.head.append(script);
+      });
+    }
+    if(typeof window.supabase?.createClient!=="function")throw new Error("No se pudo inicializar la conexión. Recarga la página.");
+    supabase=window.supabase.createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY);
+    if(!supabase?.auth){supabase=null;throw new Error("No se pudo inicializar la conexión. Inténtalo de nuevo.");}
+    return supabase;
+  })().catch(e=>{clientPromise=null;throw e;});
+  return clientPromise;
+}
+function authError(e){
+  const messages={
+    email_not_confirmed:"Tu correo aún no está confirmado. Busca el mensaje de EnCasa (también en correo no deseado) o pulsa Reenviar confirmación.",
+    invalid_credentials:"El correo o la contraseña no son correctos.",
+    email_exists:"Ya existe una cuenta con ese correo. Inicia sesión o reenvía la confirmación.",
+    user_already_exists:"Ya existe una cuenta con ese correo. Inicia sesión o reenvía la confirmación.",
+    over_email_send_rate_limit:"Se han solicitado demasiados correos. Espera un minuto antes de volver a intentarlo.",
+    over_request_rate_limit:"Demasiados intentos. Espera unos minutos.",
+    otp_expired:"El enlace de confirmación ha caducado o ya se ha utilizado. Solicita uno nuevo."
+  };
+  return messages[e?.code]||e?.message||"Ha ocurrido un error.";
+}
+async function openSession(next){
+  if(!next?.user)throw new Error("No se pudo iniciar sesión. Inténtalo de nuevo.");
+  session=next;await loadGroups();
+  activeUser={id:session.user.id,name:session.user.user_metadata?.name||session.user.email?.split("@")[0]||"Persona"};
+}
 const E=v=>String(v??"").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;").replaceAll("'","&#39;");
 const attr=E;
 const euroDate=w=>w.split("-").reverse().join("/");
@@ -17,7 +58,7 @@ const sectionHead=(title,desc,action="")=>`<div class="section-head"><div><h2>${
 const header=(title,desc,action="")=>`<div class="page-head"><div><h1>${E(title)}</h1>${desc?`<p class="muted">${E(desc)}</p>`:""}</div>${action}</div>`;
 const flash=()=>notice?`<div class="flash ${noticeKind}" role="status">${E(notice)}</div>`:"";
 function say(msg,kind="success"){notice=msg;noticeKind=kind;}
-function err(e){say(e?.message||"Ha ocurrido un error.","error");const f=document.querySelector("#live-error");if(f){f.textContent=notice;f.hidden=false;f.scrollIntoView({block:"nearest"});}else render();}
+function err(e){say(authError(e),"error");const f=document.querySelector("#live-error");if(f){f.textContent=notice;f.hidden=false;f.scrollIntoView({block:"nearest"});}else render();}
 async function guard(fn){if(busy)return;busy=true;try{notice="";await fn();}catch(e){err(e);}finally{busy=false;}}
 const brand='<a class="brand" href="./"><span class="logo">⌂</span><span>EnCasa<small>ORGANIZACIÓN DEL HOGAR</small></span></a>';
 const demoUsers=Array.from({length:4},(_,i)=>({id:"demo-"+(i+1),name:"Persona "+(i+1)}));
@@ -37,8 +78,9 @@ const demoRepo=new DemoRepo();
 async function call(action,data={}){
   const payload={action,...data};
   if(demo)return dispatch(demoRepo,activeUser,payload);
-  if(!supabase||!session)throw new Error("Inicia sesión.");
-  const {data:s,error}=await supabase.auth.getSession();if(error||!s.session)throw new Error("Sesión caducada.");
+  if(!session)throw new Error("Inicia sesión.");
+  const client=await authClient();
+  const {data:s,error}=await client.auth.getSession();if(error||!s.session)throw new Error("Sesión caducada.");
   session=s.session;
   const r=await fetch(SUPABASE_URL.replace(/\/$/,"")+"/functions/v1/home-api",{method:"POST",
     headers:{"Content-Type":"application/json","Authorization":"Bearer "+session.access_token,"apikey":SUPABASE_PUBLISHABLE_KEY},body:JSON.stringify(payload)});
@@ -60,7 +102,7 @@ function authScreen(){
   app.innerHTML=`<header class="topbar">${brand}</header><main class="standalone">${flash()}
   <div class="auth-layout"><section class="auth-hero"><div class="home-art" aria-hidden="true"><span>⌂</span><span class="tiny-calendar">▦</span></div><h1>Una casa,<br>un equipo.</h1><p>Organiza las tareas, reparte el tiempo de forma justa y coordina los cambios con quienes comparten tu hogar.</p></section>
   <section class="panel auth-card"><h2>Bienvenido/a</h2><p class="muted">Accede a tus tareas y a tu grupo.</p>
-  ${ready?`<form id="auth-form" class="stack"><label>Correo electrónico<input name="email" type="email" autocomplete="email" required></label><label>Contraseña<input name="password" type="password" autocomplete="current-password" required minlength="10"></label><label id="name-row" hidden>Nombre<input name="name" maxlength="60" autocomplete="name"></label><button class="primary" type="submit" id="auth-submit">Iniciar sesión</button><button type="button" class="secondary" data-action="toggle-auth">Crear una cuenta</button></form>`:`<div class="flash info setup-note">El acceso compartido está pendiente de conectar Supabase. Puedes probar la aplicación ahora en modo demostración.</div>`}
+  ${ready?`<form id="auth-form" class="stack"><label>Correo electrónico<input name="email" type="email" value="${attr(authEmail)}" autocomplete="email" required></label><label>Contraseña<input name="password" type="password" autocomplete="current-password" required minlength="10"></label><label id="name-row" hidden>Nombre<input name="name" maxlength="60" autocomplete="name"></label><button class="primary" type="submit" id="auth-submit">Iniciar sesión</button><button type="button" class="secondary" data-action="toggle-auth">Crear una cuenta</button><button type="button" class="text-btn" data-action="resend-confirmation">Reenviar confirmación</button></form>`:`<div class="flash info setup-note">El acceso compartido está pendiente de conectar Supabase. Puedes probar la aplicación ahora en modo demostración.</div>`}
   <div class="demo-action"><button type="button" class="secondary" data-action="demo">Probar demostración</button><p class="fine muted">Datos ficticios guardados solo en este navegador. No se sincronizan con otras personas.</p></div></section></div></main>`;
 }
 function demoSelector(){return demo?`<label class="demo-account">Persona de prueba<select id="demo-user">${demoUsers.map(u=>`<option value="${u.id}" ${u.id===activeUser.id?"selected":""}>${E(u.name)}</option>`).join("")}</select></label>`:"";}
@@ -125,6 +167,15 @@ async function mutate(action,data={}){group=await call(action,{gid:group.id,...d
 document.addEventListener("click",e=>{const b=e.target.closest("[data-action]");if(!b)return;const a=b.dataset.action;if(a==="toggle-auth"){const form=document.getElementById("auth-form"),reg=form.dataset.register!=="yes";form.dataset.register=reg?"yes":"no";document.getElementById("name-row").hidden=!reg;form.elements.name.required=reg;document.getElementById("auth-submit").textContent=reg?"Crear cuenta":"Iniciar sesión";b.textContent=reg?"Ya tengo cuenta":"Crear una cuenta";return;}
  guard(async()=>{
   if(a==="demo")return enterDemo();if(a==="logout")return signOut();
+  if(a==="resend-confirmation"){
+    const input=document.querySelector("#auth-form input[name=email]");
+    if(!input?.reportValidity())return;
+    authEmail=input.value.trim();
+    const client=await authClient();
+    const {error}=await client.auth.resend({type:"signup",email:authEmail,options:{emailRedirectTo:authRedirect()}});
+    if(error)throw error;
+    say("Si tu cuenta está pendiente de confirmación, recibirás un nuevo correo. Comprueba también el correo no deseado.");return render();
+  }
   if(a==="groups"){await loadGroups();group=null;screen="groups";return render();}
   if(a==="open")return openGroup(b.dataset.gid);
   if(a==="nav"){screen=b.dataset.screen;if(screen!=="preview")preview=null;group=await call("get",{gid:group.id});return render();}
@@ -140,9 +191,19 @@ document.addEventListener("click",e=>{const b=e.target.closest("[data-action]");
 });
 document.addEventListener("submit",e=>{const f=e.target;if(f.id==="config-form")return;e.preventDefault();const d=new FormData(f);guard(async()=>{
  if(f.id==="auth-form"){
-   if(f.dataset.register==="yes"){const {data,error}=await supabase.auth.signUp({email:d.get("email"),password:d.get("password"),options:{data:{name:d.get("name")},emailRedirectTo:location.origin+location.pathname}});if(error)throw error;if(!data.session){say("Comprueba tu correo para confirmar la cuenta.");return render();}session=data.session;}
-   else{const {data,error}=await supabase.auth.signInWithPassword({email:d.get("email"),password:d.get("password")});if(error)throw error;session=data.session;}
-   activeUser={id:session.user.id,name:session.user.user_metadata.name||session.user.email.split("@")[0]};await loadGroups();return render();
+   authEmail=String(d.get("email")||"").trim();
+   const client=await authClient();
+   if(f.dataset.register==="yes"){
+     const {data,error}=await client.auth.signUp({email:authEmail,password:d.get("password"),options:{data:{name:d.get("name")},emailRedirectTo:authRedirect()}});
+     if(error)throw error;
+     if(!data.session){say("Comprueba tu correo para confirmar la cuenta antes de iniciar sesión. Revisa también el correo no deseado.");return render();}
+     await openSession(data.session);
+   }else{
+     const {data,error}=await client.auth.signInWithPassword({email:authEmail,password:d.get("password")});
+     if(error)throw error;
+     await openSession(data.session);
+   }
+   return render();
  }
  if(f.id==="create-form"){group=await call("create",{name:d.get("name")});screen="admin";return render();}
  if(f.id==="join-form"){group=await call("join",{code:d.get("code")});screen="dashboard";week=monday();return render();}
@@ -150,4 +211,20 @@ document.addEventListener("submit",e=>{const f=e.target;if(f.id==="config-form")
  });});
 document.addEventListener("change",e=>{if(e.target.id!=="demo-user")return;guard(async()=>{activeUser=demoUsers.find(u=>u.id===e.target.value);await loadGroups();if(group&&groups.some(g=>g.id===group.id)){group=await call("get",{gid:group.id});if(!isAdmin(group.state,group.member)&&["admin","preview"].includes(screen))screen="dashboard";}else{group=null;screen="groups";}preview=null;render();});});
 setInterval(async()=>{if(!group||busy||!activeUser)return;try{const fresh=await call("get",{gid:group.id});const node=document.getElementById("notice-count");if(node){const n=fresh.state.notifications.filter(x=>!x.read).length;node.textContent=n;node.hidden=!n;}if(fresh.revision!==group.revision&&screen==="dashboard"&&!document.activeElement?.matches("input,textarea,select")){group=fresh;render();}}catch{}},30000);
-(async()=>{try{if(sessionStorage.getItem("encasa-demo")==="yes")return await enterDemo();if(ready){const {createClient}=await import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm");supabase=createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY);const {data}=await supabase.auth.getSession();session=data.session;if(session){activeUser={id:session.user.id,name:session.user.user_metadata.name||session.user.email.split("@")[0]};await loadGroups();}}render();}catch(e){activeUser=null;err(e);}})();
+(async()=>{
+  try{
+    const hash=new URLSearchParams(location.hash.slice(1)),query=new URLSearchParams(location.search);
+    const authReturn=hash.has("access_token")||hash.has("error")||hash.has("error_code")||query.has("code")||query.has("error");
+    if(authReturn)sessionStorage.removeItem("encasa-demo");
+    if(!authReturn&&sessionStorage.getItem("encasa-demo")==="yes")return await enterDemo();
+    if(ready){
+      const client=await authClient();
+      const {data,error}=await client.auth.getSession();
+      if(error)throw error;
+      if(data.session)await openSession(data.session);
+      else if(authReturn&&(hash.has("error")||hash.has("error_code")||query.has("error")))
+        throw new Error("El enlace de confirmación no se pudo validar. Solicita un nuevo correo.");
+    }
+    render();
+  }catch(e){activeUser=null;err(e);}
+})();
