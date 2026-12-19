@@ -19,6 +19,13 @@ La web incluye un **modo demostración local**, con un grupo ficticio de cuatro 
 5. Edita [docs/config.js](docs/config.js) con la URL del proyecto y la clave **publishable** (o la antigua clave anon). Esas dos configuraciones son públicas por diseño. **Nunca** subas una clave secret, service_role o credenciales de base de datos a GitHub.
 6. Comprueba en la web que se pueden registrar dos cuentas, crear y compartir un grupo y confirmar intercambios entre ellas.
 
+### Intercambios entre semanas y compensación
+
+- Se puede solicitar un turno pendiente de la semana actual o de las 12 siguientes y ofrecer uno o varios turnos de cualquiera de esas semanas, siempre que ambos miembros puedan hacer las tareas.
+- Al aceptar la oferta se guardan las semanas afectadas, protegiendo los turnos acordados. Las demás semanas conservan la plantilla como punto de partida.
+- El saldo (minutos asignados menos minutos objetivo de cada semana) se acumula según los porcentajes vigentes en cada fecha. Tras los intercambios, el motor ajusta las semanas posteriores para reducir el saldo; si no es posible compensarlo exactamente, queda pendiente.
+- Los cambios administrativos de porcentajes y plantilla requieren una propuesta aprobada. Si hay intercambios futuros confirmados, la nueva plantilla entra en vigor después de la última semana protegida.
+
 La Edge Function almacena grupos y borradores privados, valida permisos, calcula la propuesta en el servidor, y emplea revisiones para impedir que dos cambios simultáneos se sobrescriban. Los avisos internos se revisan cada 30 segundos. No hay aún correo de avisos de tareas, WhatsApp ni notificaciones push.
 
 **Seguridad:** el origen de producción de la función está limitado en CORS a `https://popitop99.github.io` (y localhost para pruebas); la función requiere sesión validada y pertenencia al grupo en todas las operaciones. Los códigos de invitación son aleatorios de un solo uso, la configuración privada nunca vive en GitHub. Mantén copias de seguridad y revisa autenticación, límites de peticiones y seguridad antes de abrirlo al público a gran escala.
