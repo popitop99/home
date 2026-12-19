@@ -23,3 +23,5 @@ alter table public.encasa_groups enable row level security;
 alter table public.encasa_drafts enable row level security;
 revoke all on public.encasa_groups, public.encasa_drafts from public, anon, authenticated;
 grant select,insert,update,delete on public.encasa_groups, public.encasa_drafts to service_role;
+create index if not exists encasa_drafts_gid_idx on public.encasa_drafts(gid);
+create index if not exists encasa_drafts_user_idx on public.encasa_drafts(user_id);
