@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { dispatch, Problem, validateConfig, validatePlan, allocate, expand, totals, weekView, balances, monday, nextWeek, addDays, weekTimeline, offerRefs, dailyTotals, dailyVariance, initialState, prepare } from "../supabase/functions/home-api/domain.mjs";
+import { dispatch, Problem, validateConfig, validatePlan, allocate, expand, totals, weekView, balances, monday, nextWeek, addDays, weekTimeline, offerRefs, dailyTotals, dailyVariance, initialState, prepare, stats } from "../supabase/functions/home-api/domain.mjs";
 const example=JSON.parse(await readFile(new URL("../docs/example.json",import.meta.url),"utf8"));
 const fixtures={name:"Casa",members:[{id:"p1",name:"Ana",share:50,admin:true},{id:"p2",name:"Luis",share:50,admin:false}],tasks:[
   {id:"daily",name:"Diaria",minutes:10,frequency:"daily",times:2,eligible:["p1","p2"]},
@@ -20,10 +20,10 @@ class Repo{
 }
 const u1={id:"a",name:"Ana"},u2={id:"b",name:"Luis"},u3={id:"c",name:"Otra persona"};
 const now="2026-12-14";
-async function setup(){const repo=new Repo(),c=await dispatch(repo,u1,{action:"create",name:"Casa"},now),gid=c.id;
- const op=(u,action,data={})=>dispatch(repo,u,{action,gid,...data},now);
- const d=await op(u1,"preview",{config:fixtures});assert.equal((await op(u1,"get")).state.versions.at(-1).plan.length,0);
- const a=await op(u1,"approve",{draftId:d.draftId});assert.ok(a.state.invites.p2);const code=a.state.invites.p2;
+async function setup(){const repo=new Repo(),initialDate=addDays(now,-1),c=await dispatch(repo,u1,{action:"create",name:"Casa"},initialDate),gid=c.id;
+ const op=(u,action,data={},date=now)=>dispatch(repo,u,{action,gid,...data},date);
+ const d=await op(u1,"preview",{config:fixtures},initialDate);assert.equal((await op(u1,"get")).state.versions.at(-1).plan.length,0);
+ const a=await op(u1,"approve",{draftId:d.draftId},initialDate);assert.ok(a.state.invites.p2);const code=a.state.invites.p2;
  await op(u2,"join",{code});return {repo,gid,op,code};}
 test("103 turnos, cobertura completa, elegibilidad y equilibrio de cinco minutos",()=>{const c=validateConfig(example),a=allocate(c);assert.equal(a.length,103);assert.equal(new Set(a.map(x=>x.id)).size,expand(c).length);assert.ok(a.every(x=>x.eligible.includes(x.person)));const ts=Object.values(totals(a,c.members));assert.equal(ts.reduce((s,n)=>s+n,0),1390);assert.ok(Math.max(...ts)-Math.min(...ts)<=5);assert.equal(validatePlan(c,a).length,a.length);assert.throws(()=>validatePlan(c,a.slice(1)));});
 test("roles, privacidad, invitación de un solo uso, aprobación y cambios semanales",async()=>{const {op,code}=await setup();
@@ -61,7 +61,7 @@ test("intercambio de turnos en tres semanas y compensación acumulada posterior"
  const o=(await op(u1,"get")).state.requests[0].offers[0];
  assert.deepEqual(offerRefs(o.give,w1),give);
  const after=await op(u1,"accept",{rid:r.id,oid:o.id});
- assert.equal(after.state.compensationFrom,w4);
+ assert.equal(after.state.compensationFrom,w1);
  for(const w of [w1,w2,w3]){const snap=weekView(after.state,w);assert.equal(snap.locked,true);assert.equal(validatePlan(snap.config,snap.plan).length,base.length);}
  assert.equal(weekView(after.state,w1).plan.find(x=>x.id===requested.id).person,"p2");
  for(const w of [w2,w3])assert.equal(weekView(after.state,w).plan.find(x=>x.id===offered.id).person,"p1");
@@ -72,13 +72,16 @@ test("intercambio de turnos en tres semanas y compensación acumulada posterior"
  // Shares may be changed after an exchange; pending agreed turns are protected.
  const config=structuredClone(fixtures);config.members[0].share=25;config.members[1].share=75;
  const draft=await op(u1,"preview",{config});
- assert.equal(draft.proposal.protectedUntil,w3);assert.equal(draft.proposal.from,w4);
+ assert.equal(draft.proposal.protectedUntil,w3);assert.equal(draft.proposal.from,addDays(now,1));
  const final=await op(u1,"approve",{draftId:draft.draftId});
- for(const w of [w1,w2,w3])assert.deepEqual(weekView(final.state,w),weekView(after.state,w));
+ const past=plan=>plan.filter(a=>a.day===0);
+ assert.deepEqual(past(weekView(final.state,w1).plan),past(weekView(after.state,w1).plan));
+ assert.equal(weekView(final.state,w1).plan.find(x=>x.id===requested.id).person,"p2");
+ for(const w of [w2,w3])assert.equal(weekView(final.state,w).plan.find(x=>x.id===offered.id).person,"p1");
  const next=weekTimeline(final.state,w4,addDays(w4,21));
  assert.equal(next.get(w4).snap.config.members[0].share,25);
- assert.deepEqual(next.get(w4).before,{p1:30,p2:-30});
- assert.deepEqual(next.get(w4).after,{});
+ assert.equal(weekView(final.state,w1).sections.at(-1).members[0].share,25);
+ assert.equal(weekView(final.state,w2).plan.length,base.length);
 });
 test("semanas anteriores y nuevas fechas: una solicitud futura no cambia la semana actual",async()=>{
  const {op}=await setup(),w=addDays(now,7),base=(await op(u1,"get")).state.versions.at(-1).plan;
@@ -116,9 +119,9 @@ test("el algoritmo nuevo no reescribe las semanas aprobadas con el algoritmo ant
  const s=initialState(c.name,u1,now);s.versions=[{from:now,config:c,plan}];s.compensationFrom=nextWeek(now);
  assert.deepEqual(weekView(s,nextWeek(now)).plan,plan);
  const proposal=prepare(s,"p1",c,false,now);assert.equal(proposal.dailyBalance,true);
- assert.deepEqual(proposal.baseStats.map(x=>x.daily),[Array(7).fill(10),Array(7).fill(10)]);
+ assert.deepEqual(proposal.baseStats.map(x=>x.daily),[[0,...Array(6).fill(10)],[0,...Array(6).fill(10)]]);
  assert.deepEqual(weekView(s,now).plan,plan);
- assert.equal(dailyVariance(proposal.plan,c.members),0);
+ assert.equal(dailyVariance(proposal.base,c.members,6),0);
 });
 test("tareas del hogar: carga diaria razonable y cobertura completa",()=>{
  const c=validateConfig(example),a=allocate(c),days=dailyTotals(a,c.members);
@@ -144,7 +147,7 @@ test("renombrar un miembro propaga el nombre sin modificar las tareas ni el sald
  delete joined.actor;delete joined.suffix;
  const renamed=await op(u2,"rename-member",{member:"p2",name:"  Leo  ",revision:prior.revision});
  const current=await op(u1,"get");
- for(const v of [...current.state.versions,...Object.values(current.state.weeks)])assert.equal(v.config.members.find(m=>m.id==="p2").name,"Leo");
+ for(const v of [...current.state.versions,...Object.values(current.state.weeks)])if(v.config.members.some(m=>m.id==="p2"))assert.equal(v.config.members.find(m=>m.id==="p2").name,"Leo");
  assert.equal(weekView(current.state,now).config.members.find(m=>m.id==="p2").name,"Leo");
  assert.deepEqual(weekView(current.state,now).plan,weekView(exchanged.state,now).plan);
  assert.deepEqual(balances(current.state,nextWeek(now)),balances(exchanged.state,nextWeek(now)));
@@ -159,36 +162,96 @@ test("renombrar un miembro propaga el nombre sin modificar las tareas ni el sald
  const approved=await op(u1,"approve",{draftId:d.draftId});
  assert.equal(weekView(approved.state,now).config.members[1].name,"Luis Fernando");
  assert.equal(weekView(approved.state,nextWeek(now)).config.members[1].name,"Luis Fernando");
- assert.deepEqual(weekView(approved.state,now).plan,weekView(exchanged.state,now).plan);
+ assert.deepEqual(weekView(approved.state,now).plan.filter(a=>a.day===0),weekView(exchanged.state,now).plan.filter(a=>a.day===0));
 });
 
-test("recalcular permite conservar o reiniciar el saldo sin borrar el historial ni los intercambios",async()=>{
- const {op}=await setup(),w2=nextWeek(now),w3=nextWeek(w2);
+test("saldo de mañana: conservar o reiniciar sin tocar el historial ni los intercambios",async()=>{
+ const {op}=await setup(),tomorrow=addDays(now,1),w2=nextWeek(now);
  const current=await op(u1,"get"),base=weekView(current.state,now).plan;
- const a=base.find(a=>a.person==="p1"&&a.minutes===10),b=base.find(a=>a.person==="p2"&&a.minutes===20);
+ // Explicitly exchange a Monday turn for a turn in next week.
+ const mondayLoad=totals(base.filter(a=>a.day===0),fixtures.members);
+ const a=base.find(a=>a.day===0&&a.person==="p1"),b=base.find(a=>a.person==="p2"&&a.minutes===20);
+ assert.ok(a&&b);
  await op(u1,"request",{slot:a.id,week:now});const r=(await op(u2,"get")).state.requests[0];
  await op(u2,"offer",{rid:r.id,give:[{week:w2,slot:b.id}]});
  const o=(await op(u1,"get")).state.requests[0].offers[0];
  const exchanged=await op(u1,"accept",{rid:r.id,oid:o.id});
- const historical=weekTimeline(exchanged.state,now,w2);
- assert.deepEqual(historical.get(w2).after,{p1:10,p2:-10});
+ const expected={p1:mondayLoad.p1-20-a.minutes,p2:mondayLoad.p2-20+a.minutes};
+ const todayTurns=weekView(exchanged.state,now).plan.filter(a=>a.day===0);
+ assert.deepEqual(balances(exchanged.state,tomorrow),expected);
  const keep=await op(u1,"preview",{config:fixtures,keepBalance:true,revision:exchanged.revision});
- assert.equal(keep.proposal.from,w3);assert.equal(keep.proposal.keepBalance,true);
- assert.deepEqual(keep.proposal.balance,{p1:10,p2:-10});
+ assert.equal(keep.proposal.from,tomorrow);assert.equal(keep.proposal.keepBalance,true);
+ assert.deepEqual(keep.proposal.balance,expected);assert.ok(keep.proposal.plan.every(a=>a.day>=1));
+ assert.equal(keep.proposal.plan.reduce((n,a)=>n+a.minutes,0),240);
+ const keepLoad=totals(keep.proposal.plan,fixtures.members);
+ assert.ok(Math.abs(keepLoad.p1-120+expected.p1)<=5);
  const reset=await op(u1,"preview",{config:fixtures,keepBalance:false,revision:exchanged.revision});
- assert.equal(reset.proposal.protectedUntil,w2);assert.equal(reset.proposal.from,w3);
+ assert.equal(reset.proposal.protectedUntil,w2);assert.equal(reset.proposal.from,tomorrow);
  assert.equal(reset.proposal.resetBalance,true);assert.deepEqual(reset.proposal.balance,{});
  assert.deepEqual(reset.proposal.plan,reset.proposal.base);
- assert.deepEqual(balances((await op(u1,"get")).state,w3),{p1:10,p2:-10}); // preview cannot reset
+ assert.deepEqual(balances((await op(u1,"get")).state,tomorrow),expected); // preview cannot reset
  const approved=await op(u1,"approve",{draftId:reset.draftId});
- assert.deepEqual(weekTimeline(approved.state,now,w2),historical);
- assert.deepEqual(balances(approved.state,w3),{});
+ assert.deepEqual(weekView(approved.state,now).plan.filter(a=>a.day===0),todayTurns);
+ assert.deepEqual(balances(approved.state,tomorrow),{});
  assert.equal(approved.state.versions.at(-1).resetBalance,true);
  assert.equal(approved.state.requests[0].status,"accepted");
+ assert.equal(weekView(approved.state,w2).plan.find(x=>x.id===b.id).person,"p1");
+ // A subsequent choice made today replaces a reset that has not occurred yet.
  const again=await op(u1,"preview",{config:fixtures,keepBalance:true,revision:approved.revision});
+ assert.deepEqual(again.proposal.balance,expected);
  const reapplied=await op(u1,"approve",{draftId:again.draftId});
- assert.deepEqual(balances(reapplied.state,w3),{});
- assert.equal(reapplied.state.versions.at(-1).resetBalance,true);
+ assert.deepEqual(balances(reapplied.state,tomorrow),expected);
+ assert.equal(reapplied.state.versions.at(-1).resetBalance,undefined);
+});
+
+test("cálculo un miércoles: las tareas anteriores y los porcentajes históricos se conservan",async()=>{
+ const {op}=await setup(),wed=addDays(now,2),thu=addDays(now,3);
+ const before=await op(u1,"get"),old=weekView(before.state,now);
+ const oldPrefix=old.plan.filter(a=>a.day<=2),oldTotal=oldPrefix.reduce((n,a)=>n+a.minutes,0);
+ const config=structuredClone(fixtures);config.members[0].share=25;config.members[1].share=75;
+ config.tasks[0].minutes=30;config.tasks.pop();
+ const d=await op(u1,"preview",{config,keepBalance:false},wed);
+ assert.equal(d.proposal.from,thu);assert.equal(d.proposal.startDay,3);
+ assert.equal(d.proposal.plan.length,8);assert.ok(d.proposal.plan.every(a=>a.day>=3&&a.minutes===30));
+ assert.equal(d.proposal.afterStats[0].target_minutes,60);
+ const state=(await op(u1,"approve",{draftId:d.draftId},wed)).state;
+ const snap=weekView(state,now);
+ assert.deepEqual(snap.plan.filter(a=>a.day<=2),oldPrefix);
+ assert.deepEqual(snap.plan.filter(a=>a.day>=3),d.proposal.plan);
+ assert.equal(stats(snap)[0].target_minutes,oldTotal*0.5+60);
+ assert.deepEqual(balances(state,thu),{});
+ const friday=addDays(now,4),sat=addDays(now,5),prefix=snap.plan.filter(a=>a.day<=4);
+ const next=await op(u1,"preview",{config,keepBalance:true},friday);
+ assert.deepEqual(next.proposal.balance,balances(state,sat));
+ const saved=(await op(u1,"approve",{draftId:next.draftId},friday)).state;
+ assert.deepEqual(weekView(saved,now).plan.filter(a=>a.day<=4),prefix);
+ assert.deepEqual(balances(saved,thu),{});
+ assert.deepEqual(balances(saved,sat),next.proposal.balance);
+});
+
+test("primera planificación desde mañana, incluso para una semana incompleta; caduca al cambiar de día",async()=>{
+ const repo=new Repo(),wed=addDays(now,2),thu=addDays(now,3),row=await dispatch(repo,u1,{action:"create",name:"Casa"},wed);
+ const op=(action,data={},date=wed)=>dispatch(repo,u1,{action,gid:row.id,...data},date);
+ const d=await op("preview",{config:fixtures});
+ assert.equal(d.proposal.from,thu);
+ await assert.rejects(op("approve",{draftId:d.draftId},thu),e=>e.status===409);
+ const a=await op("approve",{draftId:d.draftId});
+ assert.equal(weekView(a.state,now).plan.length,12);
+ assert.ok(weekView(a.state,now).plan.every(a=>a.day>=3));
+ assert.equal(weekView(a.state,nextWeek(now)).plan.length,21);
+});
+
+test("recalcular domingo empieza el lunes; el saldo de partida no incluye tareas del lunes",async()=>{
+ const {op}=await setup(),sun=addDays(now,6),mon=nextWeek(now);
+ const before=await op(u1,"get"),prior=weekTimeline(before.state,now).get(now);
+ const config=structuredClone(fixtures);config.members[0].share=25;config.members[1].share=75;
+ const keep=await op(u1,"preview",{config,keepBalance:true},sun);
+ assert.equal(keep.proposal.from,mon);assert.deepEqual(keep.proposal.balance,prior.after);
+ const reset=await op(u1,"preview",{config,keepBalance:false},sun);
+ const {state}=await op(u1,"approve",{draftId:reset.draftId},sun);
+ assert.deepEqual(weekView(state,now).plan,prior.snap.plan);
+ assert.deepEqual(balances(state,mon),{});
+ assert.equal(weekView(state,mon).plan.length,21);
 });
 
 test("cualquier miembro puede eliminar el grupo solo tras confirmar, no un tercero",async()=>{
@@ -204,4 +267,23 @@ test("cualquier miembro puede eliminar el grupo solo tras confirmar, no un terce
  assert.ok(await repo.get(other.id));
  assert.deepEqual((await dispatch(repo,u2,{action:"list"},now)).groups,[]);
  await assert.rejects(op(u1,"get"),e=>e.status===404);
+});
+
+test("una tarea eliminada de la plantilla no borra un intercambio confirmado futuro",async()=>{
+ const {op}=await setup(),tomorrow=addDays(now,1),w2=nextWeek(now);
+ const current=await op(u1,"get"),base=weekView(current.state,now).plan;
+ const a=base.find(a=>a.person==="p1"&&a.task==="other"&&a.day>=1),b=base.find(a=>a.person==="p2"&&a.task==="other");
+ assert.ok(a&&b);
+ await op(u1,"request",{slot:a.id,week:now});const r=(await op(u2,"get")).state.requests[0];
+ await op(u2,"offer",{rid:r.id,give:[{week:w2,slot:b.id}]});
+ const o=(await op(u1,"get")).state.requests[0].offers[0];
+ await op(u1,"accept",{rid:r.id,oid:o.id});
+ const config=structuredClone(fixtures);config.tasks=config.tasks.filter(t=>t.id!=="other");
+ const draft=await op(u1,"preview",{config,keepBalance:false});
+ assert.equal(draft.proposal.from,tomorrow);assert.equal(draft.proposal.protectedCount,2);
+ const state=(await op(u1,"approve",{draftId:draft.draftId})).state;
+ assert.equal(weekView(state,now).plan.find(x=>x.id===a.id).person,"p2");
+ assert.equal(weekView(state,w2).plan.find(x=>x.id===b.id).person,"p1");
+ assert.equal(weekView(state,w2).plan.filter(x=>x.task==="other").length,1);
+ assert.equal(weekView(state,nextWeek(w2)).plan.filter(x=>x.task==="other").length,0);
 });
