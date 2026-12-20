@@ -57,7 +57,7 @@ export function targets(c,balance={}){
   [...desired].sort((a,b)=>b[1]-a[1]).forEach(([,v],i)=>{running+=v;const t=(running-total)/(i+1);if(v>t)threshold=t;});
   return dict(desired.map(([p,v])=>[p,Math.max(0,v-threshold)]));
 }
-export function allocate(c,previous=[],balance={}){
+function allocateWeekly(c,previous=[],balance={}){
   const slots=expand(c),goal=targets(c,balance),prev=new Map(previous.map(a=>[a.id,a.person])),ids=Object.keys(goal);
   const choices=a=>own(c.pins??{},a.id)?[c.pins[a.id]]:a.eligible;
   const score=(p,n)=>(n-goal[p])**2;
@@ -85,6 +85,98 @@ export function allocate(c,previous=[],balance={}){
   }
   return best.sort((a,b)=>a.day-b.day||order.get(a.id)-order.get(b.id));
 }
+// The weekly target (including compensation) has priority. Among plans with
+// equal weekly error, minimize the sum of daily deviations from each member's
+// own average. The final tie-break favors the previous assignments.
+export function dailyTotals(plan,members){
+  const out=dict(members.map(m=>[m.id,Array(7).fill(0)]));
+  for(const a of plan)if(out[a.person])out[a.person][a.day]+=a.minutes;
+  return out;
+}
+export function dailyVariance(plan,members){
+  return Object.values(dailyTotals(plan,members)).reduce((sum,days)=>{
+    const total=days.reduce((n,x)=>n+x,0);
+    return sum+7*days.reduce((n,x)=>n+x*x,0)-total*total;
+  },0);
+}
+export function allocate(c,previous=[],balance={}){
+  const slots=expand(c),goal=targets(c,balance),prev=new Map(previous.map(a=>[a.id,a.person]));
+  const ids=c.members.map(m=>m.id),index=new Map(ids.map((p,i)=>[p,i]));
+  const choices=slots.map(a=>(own(c.pins??{},a.id)?[c.pins[a.id]]:a.eligible).map(p=>index.get(p)));
+  const goals=ids.map(p=>goal[p]),eps=1e-7;
+  const previousOwners=slots.map(a=>index.get(prev.get(a.id))??-1);
+  const weekly=allocateWeekly(c,previous,balance),weeklyOwners=new Map(weekly.map(a=>[a.id,index.get(a.person)]));
+  let best=null,seed=173;
+  const random=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;};
+  const indices=slots.map((_,i)=>i),byDay=slots.map(a=>a.day),minutes=slots.map(a=>a.minutes);
+  const better=(w,d,ch,bw,bd,bc)=>w<bw-eps||(Math.abs(w-bw)<=eps&&(d<bd-eps||(Math.abs(d-bd)<=eps&&ch<bc)));
+  function improve(owners,order){
+    const loads=ids.map(()=>0),days=ids.map(()=>Array(7).fill(0));
+    const add=(p,i,sign)=>{loads[p]+=sign*minutes[i];days[p][byDay[i]]+=sign*minutes[i];};
+    owners.forEach((p,i)=>add(p,i,1));
+    const weeklyDelta=(p,n)=>n*(2*(loads[p]-goals[p])+n);
+    // Daily variance is scaled by seven to avoid fractional arithmetic:
+    // 7*sum(day^2)-week^2. The weekly total may change in a move.
+    const dailyDelta=(p,d1,n1,d2=-1,n2=0)=>{
+      const total=n1+n2;
+      if(d1===d2)return 7*total*(2*days[p][d1]+total)-total*(2*loads[p]+total);
+      return 7*(n1*(2*days[p][d1]+n1)+(n2?n2*(2*days[p][d2]+n2):0))-total*(2*loads[p]+total);
+    };
+    const accepted=(w,d,ch)=>better(w,d,ch,0,0,0);
+    for(let pass=0;pass<35;pass++){
+      let improved=false;
+      for(const i of order){
+        const f=owners[i],m=minutes[i],d=byDay[i];
+        let to=f,bw=0,bd=0,bc=0;
+        for(const t of choices[i])if(t!==f){
+          const dw=weeklyDelta(f,-m)+weeklyDelta(t,m);
+          const dd=dailyDelta(f,d,-m)+dailyDelta(t,d,m);
+          const dc=Number(t!==previousOwners[i])-Number(f!==previousOwners[i]);
+          if(better(dw,dd,dc,bw,bd,bc)){to=t;bw=dw;bd=dd;bc=dc;}
+        }
+        if(to!==f){add(f,i,-1);add(to,i,1);owners[i]=to;improved=true;}
+      }
+      for(let x=0;x<order.length;x++){
+        const i=order[x],f=owners[i],m=minutes[i],d=byDay[i];
+        for(let y=x+1;y<order.length;y++){
+          const j=order[y],t=owners[j],n=minutes[j],e=byDay[j];
+          if(f===t||(m===n&&d===e)||!choices[i].includes(t)||!choices[j].includes(f))continue;
+          const dw=weeklyDelta(f,n-m)+weeklyDelta(t,m-n);
+          const dd=dailyDelta(f,d,-m,e,n)+dailyDelta(t,e,-n,d,m);
+          const dc=Number(t!==previousOwners[i])+Number(f!==previousOwners[j])-Number(f!==previousOwners[i])-Number(t!==previousOwners[j]);
+          if(accepted(dw,dd,dc)){
+            add(f,i,-1);add(t,j,-1);add(t,i,1);add(f,j,1);owners[i]=t;owners[j]=f;
+            improved=true;break;
+          }
+        }
+      }
+      if(!improved)break;
+    }
+    const w=loads.reduce((sum,n,i)=>sum+(n-goals[i])**2,0);
+    const d=days.reduce((sum,arr,i)=>sum+7*arr.reduce((n,x)=>n+x*x,0)-loads[i]**2,0);
+    const changed=owners.reduce((n,p,i)=>n+Number(previousOwners[i]>=0&&p!==previousOwners[i]),0);
+    if(!best||better(w,d,changed,best.w,best.d,best.changed))best={owners:[...owners],w,d,changed};
+  }
+  // Start with the legacy weekly solution, so its balance cannot get worse.
+  improve(slots.map(a=>weeklyOwners.get(a.id)),indices);
+  if(previousOwners.every((p,i)=>choices[i].includes(p)))improve([...previousOwners],indices);
+  // Deterministic restarts reduce the risk of a poor local optimum.
+  for(let attempt=0;attempt<4;attempt++){
+    const order=[...indices];for(let i=order.length-1;i>0;i--){const j=Math.floor(random()*(i+1));[order[i],order[j]]=[order[j],order[i]];}
+    order.sort((i,j)=>choices[i].length-choices[j].length||minutes[j]-minutes[i]);
+    const loads=ids.map(()=>0),days=ids.map(()=>Array(7).fill(0)),owners=[];
+    for(const i of order){
+      const m=minutes[i],d=byDay[i];
+      const rank=p=>2*m*(loads[p]-goals[p])+m*m;
+      const dayRank=p=>2*m*(days[p][d]-goals[p]/7)+m*m;
+      const candidates=[...choices[i]];
+      candidates.sort((a,b)=>attempt===0?(rank(a)-rank(b)||dayRank(a)-dayRank(b)||a-b):(rank(a)+2*dayRank(a)-rank(b)-2*dayRank(b)||Number(a!==previousOwners[i])-Number(b!==previousOwners[i])||a-b));
+      const p=candidates[0];owners[i]=p;loads[p]+=m;days[p][d]+=m;
+    }
+    improve(owners,order);
+  }
+  return slots.map((a,i)=>({...a,person:ids[best.owners[i]]})).sort((a,b)=>a.day-b.day);
+}
 export function validatePlan(c,raw){
   ensure(Array.isArray(raw),"Plan importado no válido.");
   const slots=new Map(expand(c).map(a=>[a.id,a])),seen=new Set();
@@ -99,7 +191,7 @@ export const lastExchangeWeek=(now=today())=>addDays(monday(now),EXCHANGE_WEEKS*
 function cleanBalance(b){return dict(Object.entries(b).map(([p,n])=>[p,Math.round(n*1e6)/1e6]).filter(([,n])=>Math.abs(n)>1e-6));}
 function template(s,w){
  const v=s.versions.filter(v=>v.from<=w).at(-1);
- return v?{config:v.config,base:v.plan,plan:v.plan}:{config:s.versions[0].config,base:[],plan:[]};
+ return v?{config:v.config,base:v.plan,plan:v.plan,...(v.dailyBalance?{dailyBalance:true}:{})}:{config:s.versions[0].config,base:[],plan:[]};
 }
 function accrue(balance,snap){
  const b={...balance},load=totals(snap.plan,snap.config.members),total=Object.values(load).reduce((sum,n)=>sum+n,0);
@@ -112,8 +204,14 @@ function pickCompensation(snap,balance){
   const load=totals(plan,snap.config.members);
   return snap.config.members.reduce((n,m)=>n+((balance[m.id]??0)+load[m.id]-goal[m.id])**2,0);
  };
- const alternative=allocate(snap.config,snap.base,balance);
- return score(alternative)<score(snap.base)-1e-7?alternative:snap.base;
+ if(!snap.dailyBalance){
+  const alternative=allocateWeekly(snap.config,snap.base,balance);
+  return score(alternative)<score(snap.base)-1e-7?alternative:snap.base;
+ }
+ const current=score(snap.base);
+ if(current<1e-7)return snap.base;
+ const alternative=allocate(snap.config,snap.base,balance),other=score(alternative);
+ return other<current-1e-7||(Math.abs(other-current)<1e-7&&dailyVariance(alternative,snap.config.members)<dailyVariance(snap.base,snap.config.members))?alternative:snap.base;
 }
 // One pass for all weeks displayed: do not store ordinary generated weeks or
 // alter previously confirmed exchanges. The same state always gives the same plan.
@@ -138,7 +236,7 @@ export function weekTimeline(s,first,last=first){
 }
 export function weekView(s,w){return weekTimeline(s,w).get(w).snap;}
 export function balances(s,before){return weekTimeline(s,before).get(before).before;}
-export function stats(snap,balance={}){const load=totals(snap.plan,snap.config.members),goal=targets(snap.config),total=Object.values(load).reduce((s,n)=>s+n,0);return snap.config.members.map(m=>({id:m.id,name:m.name,share:m.share,minutes:load[m.id],actual:total?100*load[m.id]/total:0,target_minutes:goal[m.id],diff:load[m.id]-goal[m.id],balance:balance[m.id]??0}));}
+export function stats(snap,balance={}){const load=totals(snap.plan,snap.config.members),days=dailyTotals(snap.plan,snap.config.members),goal=targets(snap.config),total=Object.values(load).reduce((s,n)=>s+n,0);return snap.config.members.map(m=>({id:m.id,name:m.name,share:m.share,minutes:load[m.id],daily:days[m.id],actual:total?100*load[m.id]/total:0,target_minutes:goal[m.id],diff:load[m.id]-goal[m.id],balance:balance[m.id]??0}));}
 export function changes(a,b){const x=new Map(a.map(v=>[v.id,v])),y=new Map(b.map(v=>[v.id,v]));return unique([...x.keys(),...y.keys()]).flatMap(sid=>JSON.stringify(x.get(sid))!==JSON.stringify(y.get(sid))?[{before:x.get(sid)??null,after:y.get(sid)??null}]:[]);}
 export function initialState(name,user,now){const c={name:clean(name,"Nombre del grupo"),members:[{id:"p1",name:clean(user.name||"Persona 1","Nombre",60),share:100,admin:true}],tasks:[],pins:{}};return {owner:"p1",links:{p1:user.id},invites:{},versions:[{from:monday(now),config:c,plan:[]}],weeks:{},compensationFrom:null,requests:[],notifications:[]};}
 function notify(s,recipients,text,now){for(const person of unique(recipients)){if(own(s.links,person))s.notifications.push({id:id(),person,text,date:now,read:false});}s.notifications=s.notifications.slice(-3000);}
@@ -206,13 +304,13 @@ export function prepare(s,p,raw,useImported,now){
   if(protectedUntil)effective=addDays(protectedUntil,7);
   const oldSnap=weekView(s,effective),base=useImported&&raw.plan?validatePlan(c,raw.plan):allocate(c,oldSnap.base),balance=balances(s,effective);
   const hadPlan=s.versions.some(v=>v.plan.length),compensate=Boolean(s.compensationFrom||hadPlan||Object.values(balance).some(Boolean));
-  const plan=compensate?pickCompensation({config:c,base,plan:base},balance):clone(base);
-  return {config:c,base,plan,from:effective,balance,compensate,protectedUntil,cancelledRequests:s.requests.filter(r=>r.status==="open"&&r.week>=effective).length,oldNames:names(oldSnap.config),newNames:names(c),beforeStats:stats(oldSnap),afterStats:stats({config:c,plan},balance),baseStats:stats({config:c,plan:base}),diff:changes(oldSnap.plan,plan),baseDiff:changes(oldSnap.base,base)};
+  const plan=compensate?pickCompensation({config:c,base,plan:base,dailyBalance:true},balance):clone(base);
+  return {dailyBalance:true,config:c,base,plan,from:effective,balance,compensate,protectedUntil,cancelledRequests:s.requests.filter(r=>r.status==="open"&&r.week>=effective).length,oldNames:names(oldSnap.config),newNames:names(c),beforeStats:stats(oldSnap),afterStats:stats({config:c,plan},balance),baseStats:stats({config:c,plan:base}),diff:changes(oldSnap.plan,plan),baseDiff:changes(oldSnap.base,base)};
 }
 function applyProposal(s,p,now){const start=p.from;ensure(start>=monday(now),"La propuesta ha caducado. Vuelve a calcular.");
-  s.versions=s.versions.filter(v=>v.from<start);s.versions.push({from:start,config:p.config,plan:p.base});
+  s.versions=s.versions.filter(v=>v.from<start);s.versions.push({from:start,config:p.config,plan:p.base,...(p.dailyBalance?{dailyBalance:true}:{})});
   s.weeks=dict(Object.entries(s.weeks).filter(([w])=>w<start));
-  if(p.compensate||changes(p.plan,p.base).length)s.weeks[start]={config:p.config,base:p.base,plan:p.plan};
+  if(p.compensate||changes(p.plan,p.base).length)s.weeks[start]={config:p.config,base:p.base,plan:p.plan,...(p.dailyBalance?{dailyBalance:true}:{})};
   if(p.compensate)s.compensationFrom=s.compensationFrom&&s.compensationFrom<start?s.compensationFrom:start;
   for(const m of p.config.members){if(!own(s.links,m.id)&&!own(s.invites,m.id))s.invites[m.id]=id();}
   s.invites=dict(Object.entries(s.invites).filter(([mid])=>p.config.members.some(m=>m.id===mid)&&!own(s.links,mid)));
