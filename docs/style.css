@@ -35,3 +35,12 @@
 .week-adjustment{margin-bottom:12px}
 @media(max-width:1050px){.crossweek-form{grid-template-columns:1fr 1fr}.crossweek-form .exchange-empty{grid-column:2/-1}}
 @media(max-width:720px){.crossweek-form{grid-template-columns:1fr}.crossweek-form .exchange-empty{grid-column:1/-1}}
+
+/* Group settings and the explicit recalculation choice. */
+.choice-dialog{border:1px solid var(--border);border-radius:16px;padding:24px;width:min(440px,calc(100% - 32px));color:var(--ink);background:white;box-shadow:0 12px 45px #18271b33}
+.choice-dialog::backdrop{background:#15281c66}
+.choice-dialog .stack{margin-top:20px;gap:10px}
+.rename-form{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:12px;background:#f7f9f6;border:1px solid var(--border);border-radius:12px;padding:13px}
+.danger-zone{border-color:#e6c6bd}.danger-zone h2{color:#a14435}.danger-zone p{max-width:680px;color:var(--muted)}
+.danger-btn{background:#a14435;color:white;border:1px solid #a14435;border-radius:9px;padding:10px 15px;font-weight:700}.danger-btn:hover{background:#86382c}
+@media(max-width:480px){.rename-form{grid-template-columns:1fr}.rename-form button{width:100%}}
