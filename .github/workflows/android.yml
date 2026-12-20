@@ -1,0 +1,29 @@
+name: EnCasa Android APK
+on:
+  push:
+    branches: ['android-app']
+    paths: ['android/**', '.github/workflows/android.yml', 'docs/domain.mjs', 'docs/config.js']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/encasa-debug.keystore
+          key: encasa-android-test-signing-v1
+      - name: Build and verify signed APK
+        run: bash android/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EnCasa-Android
+          path: android/out/EnCasa.apk
+          if-no-files-found: error
+          retention-days: 30
