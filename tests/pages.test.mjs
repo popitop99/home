@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { dispatch, Problem, validateConfig, validatePlan, allocate, expand, totals, weekView, balances, monday, nextWeek, addDays, weekTimeline, offerRefs } from "../supabase/functions/home-api/domain.mjs";
+import { dispatch, Problem, validateConfig, validatePlan, allocate, expand, totals, weekView, balances, monday, nextWeek, addDays, weekTimeline, offerRefs, dailyTotals, dailyVariance, initialState, prepare } from "../supabase/functions/home-api/domain.mjs";
 const example=JSON.parse(await readFile(new URL("../docs/example.json",import.meta.url),"utf8"));
 const fixtures={name:"Casa",members:[{id:"p1",name:"Ana",share:50,admin:true},{id:"p2",name:"Luis",share:50,admin:false}],tasks:[
   {id:"daily",name:"Diaria",minutes:10,frequency:"daily",times:2,eligible:["p1","p2"]},
@@ -88,4 +88,40 @@ test("semanas anteriores y nuevas fechas: una solicitud futura no cambia la sema
  const r=(await op(u2,"get")).state.requests[0];await op(u2,"offer",{rid:r.id,give:[{week:w,slot:b.id}]});
  const o=(await op(u1,"get")).state.requests[0].offers[0],after=await op(u1,"accept",{rid:r.id,oid:o.id});
  assert.deepEqual(weekView(after.state,now).plan,base);
+});
+
+test("uniformidad diaria sin perder minutos semanales",()=>{
+ const c=validateConfig({...fixtures,tasks:[fixtures.tasks[0]]});
+ const uneven=expand(c).map(a=>({...a,person:a.day<3?"p1":a.day<6?"p2":a.turn===1?"p1":"p2"}));
+ assert.deepEqual(totals(uneven,c.members),{p1:70,p2:70});
+ const plan=allocate(c,uneven);assert.deepEqual(totals(plan,c.members),{p1:70,p2:70});
+ assert.deepEqual(dailyTotals(plan,c.members),{p1:Array(7).fill(10),p2:Array(7).fill(10)});
+ assert.equal(dailyVariance(plan,c.members),0);
+ assert.deepEqual(allocate(c,uneven),plan);
+});
+test("uniformidad con porcentajes distintos, tareas fijas y restricciones",()=>{
+ const c=validateConfig({...fixtures,members:[{...fixtures.members[0],share:25},{...fixtures.members[1],share:75}],tasks:[
+ {id:"fixed",name:"Fija",minutes:10,frequency:"daily",times:1,eligible:["p1"]},
+ {id:"flex",name:"Flexible",minutes:10,frequency:"daily",times:3,eligible:["p1","p2"]}],pins:{"flex:0:1":"p2"}});
+ const plan=allocate(c);assert.equal(validatePlan(c,plan).length,28);
+ assert.deepEqual(dailyTotals(plan,c.members),{p1:Array(7).fill(10),p2:Array(7).fill(30)});
+ const compensated=allocate(c,plan,{p1:-70,p2:70});
+ assert.deepEqual(dailyTotals(compensated,c.members),{p1:Array(7).fill(20),p2:Array(7).fill(20)});
+ assert.equal(compensated.find(a=>a.id==="flex:0:1").person,"p2");
+});
+test("el algoritmo nuevo no reescribe las semanas aprobadas con el algoritmo anterior",()=>{
+ const c=validateConfig({...fixtures,tasks:[fixtures.tasks[0]]});
+ const plan=expand(c).map(a=>({...a,person:a.day<3?"p1":a.day<6?"p2":a.turn===1?"p1":"p2"}));
+ const s=initialState(c.name,u1,now);s.versions=[{from:now,config:c,plan}];s.compensationFrom=nextWeek(now);
+ assert.deepEqual(weekView(s,nextWeek(now)).plan,plan);
+ const proposal=prepare(s,"p1",c,false,now);assert.equal(proposal.dailyBalance,true);
+ assert.deepEqual(proposal.baseStats.map(x=>x.daily),[Array(7).fill(10),Array(7).fill(10)]);
+ assert.deepEqual(weekView(s,now).plan,plan);
+ assert.equal(dailyVariance(proposal.plan,c.members),0);
+});
+test("tareas del hogar: carga diaria razonable y cobertura completa",()=>{
+ const c=validateConfig(example),a=allocate(c),days=dailyTotals(a,c.members);
+ assert.equal(validatePlan(c,a).length,103);
+ assert.ok(dailyVariance(a,c.members)<25000);
+ assert.ok(Object.values(days).every(ds=>Math.max(...ds)-Math.min(...ds)<=40));
 });
