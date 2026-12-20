@@ -1,7 +1,7 @@
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from "./config.js";
 import { DAYS, today, monday, addDays, nextWeek, latest, names, isAdmin, weekView, weekTimeline, balances, stats, changes, lastExchangeWeek, offerRefs, refKey,
-  validateConfig, allocate, dispatch, Problem, initialState } from "./domain.mjs?v=5";
-import { mountEditor } from "./editor.js";
+  validateConfig, allocate, dispatch, Problem, initialState } from "./domain.mjs?v=6";
+import { mountEditor } from "./editor.js?v=6";
 
 const app=document.getElementById("app"),ready=Boolean(SUPABASE_URL&&SUPABASE_PUBLISHABLE_KEY);
 let supabase=null,session=null,activeUser=null,demo=false,groups=[],group=null,screen="groups",week=monday(),view="mine",matrix=false,preview=null;
@@ -71,6 +71,7 @@ class DemoRepo{
   async findInvite(code){return this.read().rows.find(r=>Object.values(r.state.invites).includes(code))||null;}
   async insert(state){const d=this.read(),r={id:crypto.randomUUID(),revision:0,state};d.rows.push(r);this.write(d);return structuredClone(r);}
   async update(row,state){const d=this.read(),i=d.rows.findIndex(r=>r.id===row.id);if(i<0||d.rows[i].revision!==row.revision)throw new Problem("El grupo ha cambiado. Recarga la vista.",409);const r={id:row.id,revision:row.revision+1,state};d.rows[i]=r;this.write(d);return structuredClone(r);}
+  async remove(row){const d=this.read(),i=d.rows.findIndex(r=>r.id===row.id);if(i<0||d.rows[i].revision!==row.revision)throw new Problem("El grupo ha cambiado. Recarga la vista.",409);d.rows.splice(i,1);d.drafts=d.drafts.filter(x=>x.gid!==row.id);d.seeded=true;this.write(d);}
   async saveDraft(draft){const d=this.read(),id=crypto.randomUUID();d.drafts=d.drafts.filter(x=>x.expires>Date.now());d.drafts.push({...draft,id,expires:Date.now()+1800000});this.write(d);return id;}
   async getDraft(id){return this.read().drafts.find(x=>x.id===id&&x.expires>Date.now())||null;}
 }
@@ -84,16 +85,17 @@ async function call(action,data={}){
   session=s.session;
   const r=await fetch(SUPABASE_URL.replace(/\/$/,"")+"/functions/v1/home-api",{method:"POST",
     headers:{"Content-Type":"application/json","Authorization":"Bearer "+session.access_token,"apikey":SUPABASE_PUBLISHABLE_KEY},body:JSON.stringify(payload)});
-  const body=await r.json().catch(()=>({error:"El servicio no ha respondido correctamente."}));if(!r.ok)throw new Error(body.error||"Error de conexión.");return body;
+  const body=await r.json().catch(()=>({error:"El servicio no ha respondido correctamente."}));if(!r.ok)throw new Problem(body.error||"Error de conexión.",r.status);return body;
 }
 async function loadGroups(){groups=(await call("list")).groups;}
-async function openGroup(gid,target="dashboard"){group=await call("get",{gid});week=monday();view="mine";matrix=false;selectedSwapSlot="";swapWeek=week;swapNote="";screen=target;preview=null;render();}
+async function openGroup(gid,target="dashboard"){try{group=await call("get",{gid});}catch(e){if(![403,404].includes(e.status))throw e;await loadGroups();group=null;screen="groups";say("Este grupo ya no está disponible.","info");return render();}week=monday();view="mine";matrix=false;selectedSwapSlot="";swapWeek=week;swapNote="";screen=target;preview=null;render();}
 async function enterDemo(){
-  const data=demoRepo.read();if(!data.rows.length){
+  const data=demoRepo.read();if(!data.seeded&&!data.rows.length){
     const sample=await fetch("./example.json").then(r=>r.json());const config=validateConfig(sample),s=initialState(config.name,demoUsers[0],today());
     s.links=Object.fromEntries(config.members.map((m,i)=>[m.id,demoUsers[i].id]));s.versions=[{from:monday(),config,plan:allocate(config),dailyBalance:true}];
     await demoRepo.insert(s);
   }
+  const seeded=demoRepo.read();if(!seeded.seeded){seeded.seeded=true;demoRepo.write(seeded);}
   demo=true;activeUser=demoUsers[0];sessionStorage.setItem("encasa-demo","yes");
   await loadGroups();screen="groups";group=null;render();
 }
@@ -110,9 +112,9 @@ function groupsScreen(){app.innerHTML=`<header class="topbar">${brand}<div class
   ${groups.map(g=>`<button class="panel group-card" data-action="open" data-gid="${attr(g.id)}"><span class="tile-icon">⌂</span><h2>${E(g.name)}</h2><p class="muted">${g.admin?"Administrador/a":"Miembro"}</p><span class="link">Abrir grupo →</span></button>`).join("")||'<div class="panel empty"><h2>No tienes grupos todavía</h2></div>'}
   </div><div class="two-col"><section class="panel"><h2>Crear un grupo</h2><p class="muted">Serás la persona propietaria.</p><form id="create-form" class="stack"><label>Nombre del grupo<input name="name" required maxlength="100" placeholder="Ej. Nuestra casa"></label><button class="primary" type="submit">Crear grupo</button></form></section><section class="panel"><h2>Unirme a un grupo</h2><p class="muted">Introduce tu código de invitación personal.</p><form id="join-form" class="stack"><label>Código<input name="code" required maxlength="100"></label><button class="secondary" type="submit">Unirme al grupo</button></form></section></div></main>`;}
 function layout(content){
- const c=latest(group.state),admin=isAdmin(group.state,group.member),unread=group.state.notifications.filter(n=>!n.read).length;
+ const c=latest(group.state),admin=isAdmin(group.state,group.member),profileName=names(c)[group.member]||activeUser.name,unread=group.state.notifications.filter(n=>!n.read).length;
  const nav=(label,name,icon)=>`<button type="button" class="nav-link ${screen===name?"selected":""}" data-action="nav" data-screen="${name}"><span>${icon}</span>${label}${name==="notices"?`<b id="notice-count" class="notice-number" ${unread?"":"hidden"}>${unread}</b>`:""}</button>`;
- app.innerHTML=`<div class="shell"><aside class="sidebar">${brand}<div class="group-switch"><span class="eyebrow">TU GRUPO</span><strong>${E(c.name)}</strong>${btn("Cambiar de grupo","groups","text-btn")}</div><nav>${nav("Calendario","dashboard","▦")}${nav("Intercambios","swaps","⇄")}${nav("Avisos","notices","♧")}${admin?'<div class="nav-label">ADMINISTRACIÓN</div>'+nav("Configurar reparto","admin","⚙"):""}</nav>${demoSelector()}<div class="profile"><span class="avatar">${E(activeUser.name[0]||"?")}</span><div><strong>${E(names(c)[group.member]||activeUser.name)}</strong><small>${admin?"Administrador/a":"Miembro"}</small></div>${btn("Salir","logout","text-btn")}</div></aside><main class="main">${demo?'<div class="demo-banner">Demostración local · cambia de persona en el menú para probar intercambios.</div>':""}${flash()}<div id="live-error" class="flash error" hidden role="alert"></div>${content}</main></div>`;
+ app.innerHTML=`<div class="shell"><aside class="sidebar">${brand}<div class="group-switch"><span class="eyebrow">TU GRUPO</span><strong>${E(c.name)}</strong>${btn("Cambiar de grupo","groups","text-btn")}</div><nav>${nav("Calendario","dashboard","▦")}${nav("Intercambios","swaps","⇄")}${nav("Avisos","notices","♧")}${nav("Ajustes del grupo","settings","⚙")}${admin?'<div class="nav-label">ADMINISTRACIÓN</div>'+nav("Configurar reparto","admin","⚙"):""}</nav>${demoSelector()}<div class="profile"><span class="avatar">${E(profileName[0]||"?")}</span><div><strong>${E(profileName)}</strong><small>${admin?"Administrador/a":"Miembro"}</small></div>${btn("Salir","logout","text-btn")}</div></aside><main class="main">${demo?'<div class="demo-banner">Demostración local · cambia de persona en el menú para probar intercambios.</div>':""}${flash()}<div id="live-error" class="flash error" hidden role="alert"></div>${content}</main></div>`;
 }
 function personChip(p,c){const i=c.members.findIndex(m=>m.id===p);return `<span class="person-chip color-${Math.max(0,i)%4}">${E(names(c)[p]??p)}</span>`;}
 function pendingRequest(state,week,slot){
@@ -170,8 +172,23 @@ function adminScreen(){
  <section class="panel">${sectionHead("Tareas recurrentes","Duración, frecuencia y personas autorizadas.",'<button type="button" class="secondary" id="add-task">+ Tarea</button>')}<div id="task-grid" class="task-grid"></div></section>
  <section class="panel">${sectionHead("Asignaciones concretas","Fija opcionalmente un turno y ajusta los demás.",'<button type="button" class="secondary" id="add-pin">+ Fijar turno</button>')}<div id="pin-grid" class="member-grid"></div></section>
  <section class="panel">${sectionHead("Importar configuración","Carga un JSON para crear datos rápidamente.",'<a class="secondary compact" href="./example.json" download>↓ Ejemplo JSON</a>')}<div class="import-row"><input type="file" id="json-file" accept=".json,application/json"><button type="button" class="secondary" id="load-example" data-url="./example.json">Cargar ejemplo</button></div><label class="check-line"><input type="checkbox" id="respect-plan">Usar la planificación incluida en el JSON, si existe</label><p class="muted fine" id="import-status">No se modifica el grupo hasta aprobar.</p></section>
- <div class="sticky-actions"><div><strong>Revisar antes de aplicar</strong><small>Se mostrarán los cambios propuestos.</small></div><button class="primary" type="submit">Calcular y revisar →</button></div></form>`);
- mountEditor(c,{owner_id:s.owner,owner:group.member===s.owner,links:s.links,invites:s.invites},async(payload,useImported)=>guard(async()=>{preview=await call("preview",{gid:group.id,config:payload,useImported});screen="preview";render();}));
+ <div class="sticky-actions"><div><strong>Revisar antes de aplicar</strong><small>Se mostrarán los cambios propuestos.</small></div><button class="primary" type="submit">Calcular y revisar →</button></div></form>
+ <dialog id="balance-dialog" class="choice-dialog" aria-labelledby="balance-title"><h2 id="balance-title">¿Conservar el saldo acumulado?</h2><p class="muted">Elige cómo iniciar la nueva planificación. Se respetarán los intercambios confirmados y el historial de las semanas anteriores.</p><div class="stack"><button type="button" class="primary" data-balance="keep">Sí, conservar y compensar el saldo</button><button type="button" class="secondary" data-balance="reset">No, empezar con saldo cero</button><button type="button" class="text-btn" data-balance="cancel">Cancelar</button></div></dialog>`);
+ mountEditor(c,{owner_id:s.owner,owner:group.member===s.owner,links:s.links,invites:s.invites},async(payload,useImported)=>guard(async()=>{
+  const keepBalance=s.versions.some(v=>v.plan.length)?await chooseBalance():true;
+  if(keepBalance===null)return;
+  preview=await call("preview",{gid:group.id,revision:group.revision,config:payload,useImported,keepBalance});screen="preview";render();
+ }));
+}
+function chooseBalance(){
+ const dialog=document.getElementById("balance-dialog");
+ return new Promise(resolve=>{
+  dialog.returnValue="";
+  dialog.addEventListener("close",()=>resolve(dialog.returnValue==="keep"?true:dialog.returnValue==="reset"?false:null),{once:true});
+  // A canceled dialog does not calculate a proposal.
+  dialog.querySelectorAll("[data-balance]").forEach(b=>b.onclick=()=>dialog.close(b.dataset.balance));
+  dialog.showModal();
+ });
 }
 function previewScreen(){
  if(!preview){screen="admin";return adminScreen();}
@@ -180,7 +197,7 @@ function previewScreen(){
  const oldDaily=Object.fromEntries(p.beforeStats.map(x=>[x.id,x.daily]));
  const dailyTable=p.afterStats.every(a=>Array.isArray(a.daily))?`<section class="panel"><h2>Distribución diaria · minutos</h2><p class="muted fine">Primera semana propuesta. Los valores anteriores aparecen entre paréntesis cuando cambian.</p><div class="table-scroll"><table><thead><tr><th>Miembro</th>${DAYS.map(d=>`<th>${d.slice(0,3)}</th>`).join("")}<th>Media diaria</th><th>Total</th></tr></thead><tbody>${p.afterStats.map(a=>`<tr><td><strong>${E(a.name)}</strong></td>${a.daily.map((n,i)=>`<td><strong>${n}</strong>${oldDaily[a.id]?.[i]!==undefined&&oldDaily[a.id][i]!==n?` <small class="muted">(${oldDaily[a.id][i]})</small>`:""}</td>`).join("")}<td>${fmt(a.minutes/7)}</td><td>${a.minutes}</td></tr>`).join("")}</tbody></table></div><p class="fine muted">Se prioriza el porcentaje semanal y la compensación acumulada; después se busca que cada persona tenga una carga similar cada día, incluso si los miembros tienen porcentajes distintos.</p></section>`:"";
  const diffTable=(changes,title)=>`<section class="panel"><h2>${title} (${changes.length})</h2><div class="table-scroll"><table><thead><tr><th>Día</th><th>Tarea</th><th>Turno</th><th>Antes</th><th>Después</th></tr></thead><tbody>${changes.map(c=>{const a=c.after||c.before;return `<tr><td>${DAYS[a.day]}</td><td>${E(a.name)}</td><td>${a.turn}</td><td>${c.before?E(p.oldNames[c.before.person]??c.before.person)+" · "+c.before.minutes+" min":"—"}</td><td>${c.after?E(p.newNames[c.after.person]??c.after.person)+" · "+c.after.minutes+" min":"—"}</td></tr>`;}).join("")||'<tr><td colspan="5">Sin cambios.</td></tr>'}</tbody></table></div></section>`;
- layout(header("Revisar cambios","Aplicación desde el "+euroDate(p.from)+" · Propuesta sin guardar")+`<div class="flash info">El reparto prioriza los porcentajes semanales y distribuye las tareas de cada miembro de forma uniforme entre los días, dentro de las restricciones.</div>${p.protectedUntil?`<div class="flash info">Los intercambios ya confirmados están protegidos hasta la semana del ${euroDate(p.protectedUntil)}. La nueva plantilla empezará el ${euroDate(p.from)}.</div>`:""}${p.cancelledRequests?`<div class="flash info">Se cancelarán ${p.cancelledRequests} solicitudes de intercambio desde la fecha de aplicación. Sus participantes recibirán un aviso.</div>`:""}<section class="panel"><h2>Distribución propuesta</h2><div class="table-scroll"><table><thead><tr><th>Miembro</th><th>Antes</th><th>Objetivo min</th><th>Plantilla min</th><th>Primera semana</th><th>Saldo</th><th>% objetivo</th><th>% real</th></tr></thead><tbody>${rows}</tbody></table></div><p class="fine muted">La compensación continúa en las semanas siguientes mientras haya diferencias que puedan reducirse.</p></section>
+ layout(header("Revisar cambios","Aplicación desde el "+euroDate(p.from)+" · Propuesta sin guardar")+`<div class="flash info">El reparto prioriza los porcentajes semanales y distribuye las tareas de cada miembro de forma uniforme entre los días, dentro de las restricciones.</div>${p.protectedUntil?`<div class="flash info">Los intercambios ya confirmados están protegidos hasta la semana del ${euroDate(p.protectedUntil)}. La nueva plantilla empezará el ${euroDate(p.from)}.</div>`:""}${p.resetBalance?`<div class="flash info">Saldo acumulado: se empezará desde cero el ${euroDate(p.from)}. El saldo histórico se conservará en las semanas anteriores.</div>`:'<div class="flash info">Saldo acumulado: se conservará y se tendrá en cuenta en la nueva planificación.</div>'}${p.cancelledRequests?`<div class="flash info">Se cancelarán ${p.cancelledRequests} solicitudes de intercambio desde la fecha de aplicación. Sus participantes recibirán un aviso.</div>`:""}<section class="panel"><h2>Distribución propuesta</h2><div class="table-scroll"><table><thead><tr><th>Miembro</th><th>Antes</th><th>Objetivo min</th><th>Plantilla min</th><th>Primera semana</th><th>Saldo</th><th>% objetivo</th><th>% real</th></tr></thead><tbody>${rows}</tbody></table></div><p class="fine muted">La compensación continúa en las semanas siguientes mientras haya diferencias que puedan reducirse.</p></section>
  ${dailyTable}
  <section class="panel"><h2>Configuración nueva</h2><p>${E(p.config.name)} · ${p.config.members.length} miembros · ${p.config.tasks.length} tareas · ${p.base.length} turnos.</p><div class="table-scroll"><table><thead><tr><th>Miembro</th><th>Porcentaje</th><th>Rol</th></tr></thead><tbody>${p.config.members.map(m=>`<tr><td>${E(m.name)}</td><td>${fmt(m.share)} %</td><td>${m.admin?"Administrador/a":"Miembro"}</td></tr>`).join("")}</tbody></table></div></section>
  ${diffTable(p.baseDiff,"Cambios en la plantilla")}${changes(p.plan,p.base).length?diffTable(p.diff,"Cambios en la semana de compensación"):""}
@@ -223,7 +240,14 @@ function swapsScreen(){
  <section class="exchange-section"><h2>Solicitudes de otros miembros</h2>${others||'<div class="panel empty"><p>No hay solicitudes de otros miembros.</p></div>'}</section>`);
 }
 function noticesScreen(){const a=group.state.notifications.slice().reverse();layout(header("Avisos","Solicitudes, ofertas y cambios de planificación.",btn("Marcar como leídos","read-notices"))+`<section class="panel notice-list">${a.map(n=>`<div class="notice ${n.read?"":"unread"}"><span class="tile-icon">♧</span><div><strong>${E(n.text)}</strong><small>${E(n.date)}</small></div></div>`).join("")||'<div class="empty"><h2>No tienes avisos</h2></div>'}</section>`);}
-function render(){if(!activeUser)return authScreen();if(!group||screen==="groups")return groupsScreen();if(screen==="admin")return adminScreen();if(screen==="preview")return previewScreen();if(screen==="swaps")return swapsScreen();if(screen==="notices")return noticesScreen();return dashboard();}
+function settingsScreen(){
+ const s=group.state,c=latest(s),admin=isAdmin(s,group.member);
+ const editable=c.members.filter(m=>admin||m.id===group.member);
+ layout(header("Ajustes del grupo",c.name)+`<section class="panel">${sectionHead(admin?"Nombres de los miembros":"Mi nombre","El cambio se aplica a los calendarios, repartos, intercambios y avisos del grupo sin recalcular las tareas.")}
+ <div class="member-grid">${editable.map(m=>`<form class="rename-form" data-member="${attr(m.id)}"><label>${m.id===group.member?"Tu nombre":"Nombre del miembro"}<input name="name" required maxlength="60" value="${attr(m.name)}"></label><button class="secondary" type="submit">Guardar nombre</button></form>`).join("")}</div></section>
+ <section class="panel danger-zone"><h2>Eliminar grupo</h2><p>Esta acción elimina el grupo para todos sus miembros, junto con todas las tareas, planificaciones, saldos, intercambios, invitaciones y avisos. No se puede deshacer desde la aplicación.</p>${btn("Eliminar grupo definitivamente","delete-group","danger-btn")}</section>`);
+}
+function render(){if(!activeUser)return authScreen();if(!group||screen==="groups")return groupsScreen();if(screen==="admin")return adminScreen();if(screen==="preview")return previewScreen();if(screen==="swaps")return swapsScreen();if(screen==="notices")return noticesScreen();if(screen==="settings")return settingsScreen();return dashboard();}
 async function mutate(action,data={}){group=await call(action,{gid:group.id,...data});}
 document.addEventListener("click",e=>{const b=e.target.closest("[data-action]");if(!b)return;const a=b.dataset.action;if(a==="toggle-auth"){const form=document.getElementById("auth-form"),reg=form.dataset.register!=="yes";form.dataset.register=reg?"yes":"no";document.getElementById("name-row").hidden=!reg;form.elements.name.required=reg;document.getElementById("auth-submit").textContent=reg?"Crear cuenta":"Iniciar sesión";b.textContent=reg?"Ya tengo cuenta":"Crear una cuenta";return;}
  guard(async()=>{
@@ -249,6 +273,11 @@ document.addEventListener("click",e=>{const b=e.target.closest("[data-action]");
   if(a==="refresh-swaps"){group=await call("get",{gid:group.id});return render();}
   if(a==="cards"||a==="matrix"){matrix=a==="matrix";return render();}
   if(a==="export"){const v=group.state.versions.at(-1),d={schema:1,...v.config,plan:v.plan.map(x=>({id:x.id,person:x.person}))};const url=URL.createObjectURL(new Blob([JSON.stringify(d,null,2)],{type:"application/json"})),link=document.createElement("a");link.href=url;link.download="encasa-grupo.json";link.click();setTimeout(()=>URL.revokeObjectURL(url),2000);return;}
+  if(a==="delete-group"){
+    if(!window.confirm('¿Eliminar definitivamente el grupo «'+latest(group.state).name+'»?\n\nSe eliminarán TODOS sus datos para TODOS los miembros: tareas, calendarios, saldos, intercambios, invitaciones, borradores y avisos. Esta acción no se puede deshacer.'))return;
+    const gid=group.id;await call("delete-group",{gid,revision:group.revision,confirm:true});
+    group=null;preview=null;screen="groups";groups=groups.filter(g=>g.id!==gid);say("Grupo eliminado.");render();return;
+  }
   if(a==="approve"){const start=preview.proposal.from;await mutate("approve",{draftId:preview.draftId});preview=null;screen="dashboard";view="group";week=start;say("Planificación aprobada.");return render();}
   
   if(["accept","reject","withdraw","cancel"].includes(a)){await mutate(a,{rid:b.dataset.rid,oid:b.dataset.oid});say(a==="accept"?"Intercambio confirmado.":"Solicitud actualizada.");return render();}
@@ -273,6 +302,9 @@ document.addEventListener("submit",e=>{const f=e.target;if(f.id==="config-form")
  }
  if(f.id==="create-form"){group=await call("create",{name:d.get("name")});screen="admin";return render();}
  if(f.id==="join-form"){group=await call("join",{code:d.get("code")});screen="dashboard";week=monday();return render();}
+ if(f.classList.contains("rename-form")){
+   await mutate("rename-member",{member:f.dataset.member,name:d.get("name"),revision:group.revision});say("Nombre actualizado en todo el grupo.");return render();
+ }
  if(f.id==="request-form"){
    const slot=String(d.get("slot")||"");if(!slot)throw new Error("Selecciona una tarea.");
    await mutate("request",{week:String(d.get("week")),slot,note:d.get("note")});selectedSwapSlot="";swapNote="";say("Solicitud publicada. Los miembros autorizados han recibido un aviso.");return render();
@@ -286,7 +318,19 @@ document.addEventListener("change",e=>{
  if(e.target.id==="request-week"){swapNote=document.querySelector("#request-form textarea")?.value||"";swapWeek=e.target.value;selectedSwapSlot="";return render();}
  if(e.target.matches('.offer-form input[name="give"]')){const form=e.target.closest(".offer-form"),chosen=[...form.querySelectorAll('input[name="give"]:checked')];form.querySelector(".offer-total").textContent=chosen.length+" tareas seleccionadas · "+chosen.reduce((n,x)=>n+Number(x.dataset.minutes),0)+" min";return;}
  if(e.target.id!=="demo-user")return;swapNote="";selectedSwapSlot="";guard(async()=>{activeUser=demoUsers.find(u=>u.id===e.target.value);await loadGroups();if(group&&groups.some(g=>g.id===group.id)){group=await call("get",{gid:group.id});if(!isAdmin(group.state,group.member)&&["admin","preview"].includes(screen))screen="dashboard";}else{group=null;screen="groups";}preview=null;render();});});
-setInterval(async()=>{if(!group||busy||!activeUser)return;try{const fresh=await call("get",{gid:group.id});const node=document.getElementById("notice-count");if(node){const n=fresh.state.notifications.filter(x=>!x.read).length;node.textContent=n;node.hidden=!n;}if(fresh.revision!==group.revision&&screen==="dashboard"&&!document.activeElement?.matches("input,textarea,select")){group=fresh;render();}}catch{}},30000);
+setInterval(async()=>{
+ if(!group||busy||!activeUser)return;
+ const gid=group.id;
+ try{
+  const fresh=await call("get",{gid});if(group?.id!==gid||busy)return;
+  const node=document.getElementById("notice-count");if(node){const n=fresh.state.notifications.filter(x=>!x.read).length;node.textContent=n;node.hidden=!n;}
+  // Do not discard unsaved configurations or forms; revision checks prevent
+  // a stale editor from overwriting a rename or another member's changes.
+  if(fresh.revision!==group.revision&&["dashboard","notices","settings","swaps"].includes(screen)&&!document.activeElement?.matches("input,textarea,select")&&!(screen==="swaps"&&(document.querySelector('.offer-form input:checked')||document.querySelector("#request-form textarea")?.value||document.querySelector("#request-form select[name=slot]")?.value))){group=fresh;render();}
+ }catch(e){
+  if(group?.id===gid&&!busy&&[403,404].includes(e.status)){group=null;preview=null;screen="groups";groups=groups.filter(g=>g.id!==gid);say("El grupo ya no está disponible.","info");render();}
+ }
+},30000);
 (async()=>{
   try{
     const hash=new URLSearchParams(location.hash.slice(1)),query=new URLSearchParams(location.search);

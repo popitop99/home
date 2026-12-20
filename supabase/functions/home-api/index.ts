@@ -43,6 +43,13 @@ const repo = {
     if (!result) throw new Problem("El grupo ha cambiado. Recarga y vuelve a intentarlo.",409);
     return result;
   },
+  async remove(row: any) {
+    // Deleting the group cascades to its drafts; memberships and history
+    // are part of the same state row. Require the exact confirmed revision.
+    const { data, error } = await supabase.from("encasa_groups").delete()
+      .eq("id",row.id).eq("revision",row.revision).select("id").maybeSingle();
+    if (!checked(data, error)) throw new Problem("El grupo ha cambiado. Recarga y vuelve a intentarlo.",409);
+  },
   async saveDraft(draft: any) {
     await supabase.from("encasa_drafts").delete().lt("expires_at", new Date().toISOString());
     const { data, error } = await supabase.from("encasa_drafts").insert(draft).select("id").single();

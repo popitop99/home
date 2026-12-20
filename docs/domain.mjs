@@ -221,6 +221,9 @@ export function weekTimeline(s,first,last=first){
  const memo=new Map();
  for(let w=start;w<=last;w=addDays(w,7)){
   let snap=s.weeks[w]||template(s,w);
+  // A reset is effective only from the approved version, never retroactively.
+  const version=s.versions.find(v=>v.from===w);
+  if(version?.resetBalance)balance={};
   const before=balance;
   if(!s.weeks[w]&&s.compensationFrom&&w>=s.compensationFrom&&snap.base.length){
    // The baseline and cumulative balance uniquely determine the candidate.
@@ -239,8 +242,35 @@ export function balances(s,before){return weekTimeline(s,before).get(before).bef
 export function stats(snap,balance={}){const load=totals(snap.plan,snap.config.members),days=dailyTotals(snap.plan,snap.config.members),goal=targets(snap.config),total=Object.values(load).reduce((s,n)=>s+n,0);return snap.config.members.map(m=>({id:m.id,name:m.name,share:m.share,minutes:load[m.id],daily:days[m.id],actual:total?100*load[m.id]/total:0,target_minutes:goal[m.id],diff:load[m.id]-goal[m.id],balance:balance[m.id]??0}));}
 export function changes(a,b){const x=new Map(a.map(v=>[v.id,v])),y=new Map(b.map(v=>[v.id,v]));return unique([...x.keys(),...y.keys()]).flatMap(sid=>JSON.stringify(x.get(sid))!==JSON.stringify(y.get(sid))?[{before:x.get(sid)??null,after:y.get(sid)??null}]:[]);}
 export function initialState(name,user,now){const c={name:clean(name,"Nombre del grupo"),members:[{id:"p1",name:clean(user.name||"Persona 1","Nombre",60),share:100,admin:true}],tasks:[],pins:{}};return {owner:"p1",links:{p1:user.id},invites:{},versions:[{from:monday(now),config:c,plan:[]}],weeks:{},compensationFrom:null,requests:[],notifications:[]};}
-function notify(s,recipients,text,now){for(const person of unique(recipients)){if(own(s.links,person))s.notifications.push({id:id(),person,text,date:now,read:false});}s.notifications=s.notifications.slice(-3000);}
-function sanitize(row,p){const s=clone(row.state);s.links=dict(Object.keys(s.links).map(p=>[p,true]));if(!isAdmin(s,p))s.invites={};s.notifications=s.notifications.filter(n=>n.person===p);s.requests.forEach(r=>{r.offers=r.offers.filter(o=>r.requester===p||o.person===p);});return {id:row.id,revision:row.revision,member:p,state:s};}
+// Names belong to member IDs, not to individual planning versions. Keep historical
+// assignments, percentages and balances intact while refreshing their labels.
+function syncMemberNames(s,overrides={}){
+ const configs=[...s.versions.map(v=>v.config),...Object.values(s.weeks).map(w=>w.config)];
+ const current={...names(latest(s)),...overrides},aliases=new Map();
+ for(const c of configs)for(const m of c.members){
+  if(!aliases.has(m.name))aliases.set(m.name,new Set());
+  aliases.get(m.name).add(m.id);
+ }
+ // Recover actor IDs in older system-generated messages only when unambiguous.
+ const suffixes=[" se ha unido al grupo."," solicita cambiar «"," ha propuesto un intercambio para «"];
+ for(const n of s.notifications){
+  if(!n.actor){
+   const matches=[...aliases].filter(([name])=>suffixes.some(suffix=>n.text.startsWith(name+suffix)));
+   if(matches.length===1&&matches[0][1].size===1){
+    const [old,ids]=matches[0];n.actor=[...ids][0];n.suffix=n.text.slice(old.length);
+   }
+  }
+  if(n.actor&&typeof n.suffix==="string"&&own(current,n.actor))n.text=current[n.actor]+n.suffix;
+ }
+ for(const c of configs)for(const m of c.members)if(own(current,m.id))m.name=current[m.id];
+}
+function notify(s,recipients,text,now,actor=null){
+ for(const person of unique(recipients)){
+  if(own(s.links,person))s.notifications.push({id:id(),person,text:actor?(names(latest(s))[actor]??actor)+text:text,date:now,read:false,...(actor?{actor,suffix:text}:{})});
+ }
+ s.notifications=s.notifications.slice(-3000);
+}
+function sanitize(row,p){const s=clone(row.state);syncMemberNames(s);s.links=dict(Object.keys(s.links).map(p=>[p,true]));if(!isAdmin(s,p))s.invites={};s.notifications=s.notifications.filter(n=>n.person===p);s.requests.forEach(r=>{r.offers=r.offers.filter(o=>r.requester===p||o.person===p);});return {id:row.id,revision:row.revision,member:p,state:s};}
 const slotMap=snap=>new Map(snap.plan.map(a=>[a.id,a]));
 const available=(a,w,now)=>addDays(w,a.day)>=now;
 export const refKey=r=>r.week+"|"+r.slot;
@@ -292,7 +322,7 @@ function invalidateRequests(s,now){
   }
  }
 }
-export function prepare(s,p,raw,useImported,now){
+export function prepare(s,p,raw,useImported,now,keepBalance=true){
   ensure(isAdmin(s,p),"Solo administradores.",403);
   const c=validateConfig(raw),old=latest(s),nm=new Map(c.members.map(m=>[m.id,m]));
   ensure(Object.keys(s.links).every(p=>nm.has(p)),"No se pueden eliminar cuentas vinculadas.");
@@ -302,13 +332,17 @@ export function prepare(s,p,raw,useImported,now){
   // New administrative plans never overwrite agreed exchanges.
   const protectedUntil=acceptedWeeks(s).filter(w=>w>=effective).sort().at(-1)||null;
   if(protectedUntil)effective=addDays(protectedUntil,7);
-  const oldSnap=weekView(s,effective),base=useImported&&raw.plan?validatePlan(c,raw.plan):allocate(c,oldSnap.base),balance=balances(s,effective);
+  const oldSnap=weekView(s,effective),base=useImported&&raw.plan?validatePlan(c,raw.plan):allocate(c,oldSnap.base);
+  // Preserve a previously scheduled reset if recalculating the same version.
+  const resetBalance=!keepBalance||s.versions.some(v=>v.from===effective&&v.resetBalance===true);
+  const balance=resetBalance?{}:balances(s,effective);
   const hadPlan=s.versions.some(v=>v.plan.length),compensate=Boolean(s.compensationFrom||hadPlan||Object.values(balance).some(Boolean));
   const plan=compensate?pickCompensation({config:c,base,plan:base,dailyBalance:true},balance):clone(base);
-  return {dailyBalance:true,config:c,base,plan,from:effective,balance,compensate,protectedUntil,cancelledRequests:s.requests.filter(r=>r.status==="open"&&r.week>=effective).length,oldNames:names(oldSnap.config),newNames:names(c),beforeStats:stats(oldSnap),afterStats:stats({config:c,plan},balance),baseStats:stats({config:c,plan:base}),diff:changes(oldSnap.plan,plan),baseDiff:changes(oldSnap.base,base)};
+  return {dailyBalance:true,config:c,base,plan,from:effective,balance,keepBalance,resetBalance,compensate,protectedUntil,cancelledRequests:s.requests.filter(r=>r.status==="open"&&r.week>=effective).length,oldNames:names(oldSnap.config),newNames:names(c),beforeStats:stats(oldSnap),afterStats:stats({config:c,plan},balance),baseStats:stats({config:c,plan:base}),diff:changes(oldSnap.plan,plan),baseDiff:changes(oldSnap.base,base)};
 }
 function applyProposal(s,p,now){const start=p.from;ensure(start>=monday(now),"La propuesta ha caducado. Vuelve a calcular.");
-  s.versions=s.versions.filter(v=>v.from<start);s.versions.push({from:start,config:p.config,plan:p.base,...(p.dailyBalance?{dailyBalance:true}:{})});
+  syncMemberNames(s,names(p.config));
+  s.versions=s.versions.filter(v=>v.from<start);s.versions.push({from:start,config:p.config,plan:p.base,...(p.dailyBalance?{dailyBalance:true}:{}),...(p.resetBalance?{resetBalance:true}:{})});
   s.weeks=dict(Object.entries(s.weeks).filter(([w])=>w<start));
   if(p.compensate||changes(p.plan,p.base).length)s.weeks[start]={config:p.config,base:p.base,plan:p.plan,...(p.dailyBalance?{dailyBalance:true}:{})};
   if(p.compensate)s.compensationFrom=s.compensationFrom&&s.compensationFrom<start?s.compensationFrom:start;
@@ -325,12 +359,29 @@ export async function dispatch(repo,user,req,now=today()){
   if(req.action==="create"){const row=await repo.insert(initialState(req.name,user,now));return sanitize(row,"p1");}
   if(req.action==="join"){const code=clean(req.code,"Código de invitación",100),row=await repo.findInvite(code);ensure(row,"Código no válido o ya utilizado.",404);
     const s=row.state,person=Object.keys(s.invites).find(p=>s.invites[p]===code);ensure(person&&!memberOf(s,user.id)&&!own(s.links,person),"Invitación no disponible.");
-    s.links[person]=user.id;delete s.invites[person];notify(s,[s.owner],names(latest(s))[person]+" se ha unido al grupo.",now);return sanitize(await repo.update(row,s),person);}
+    s.links[person]=user.id;delete s.invites[person];notify(s,[s.owner]," se ha unido al grupo.",now,person);return sanitize(await repo.update(row,s),person);}
   const row=await repo.get(req.gid);ensure(row,"Grupo no encontrado.",404);const s=row.state,p=memberOf(s,user.id);
   ensure(p,"No perteneces a este grupo.",403);
   if(req.action==="get")return sanitize(row,p);
+  syncMemberNames(s);
+  if(req.action==="rename-member"){
+    ensure(req.revision===row.revision,"El grupo ha cambiado. Recarga y vuelve a intentarlo.",409);
+    const mid=ident(req.member);
+    ensure(mid===p||isAdmin(s,p),"Solo puedes cambiar tu propio nombre.",403);
+    ensure(latest(s).members.some(m=>m.id===mid),"Miembro no encontrado.",404);
+    syncMemberNames(s,{[mid]:clean(req.name,"Nombre",60)});
+    return sanitize(await repo.update(row,s),p);
+  }
+  if(req.action==="delete-group"){
+    ensure(req.confirm===true,"Confirma que quieres eliminar todos los datos del grupo.");
+    ensure(req.revision===row.revision,"El grupo ha cambiado. Recarga y vuelve a intentarlo.",409);
+    await repo.remove(row);
+    return {deleted:true};
+  }
   if(req.action==="preview"){
-    const proposal=prepare(s,p,req.config,req.useImported===true,now);
+    ensure(req.revision===undefined||req.revision===row.revision,"El grupo ha cambiado. Vuelve a abrir Configurar reparto antes de calcular.",409);
+    ensure(req.keepBalance===undefined||typeof req.keepBalance==="boolean","Selecciona si quieres conservar el saldo acumulado.");
+    const proposal=prepare(s,p,req.config,req.useImported===true,now,req.keepBalance!==false);
     const draftId=await repo.saveDraft({gid:row.id,user_id:user.id,revision:row.revision,payload:proposal});
     return {draftId,revision:row.revision,proposal};
   }
@@ -346,7 +397,7 @@ export async function dispatch(repo,user,req,now=today()){
     ensure(!s.requests.some(r=>r.week===w&&r.slot===a.id&&r.status==="open"),"Ya existe una petición para este turno.");
     const recipients=a.eligible.filter(x=>x!==p&&own(s.links,x));ensure(recipients.length,"Ningún otro miembro vinculado puede hacer esta tarea.");
     s.requests.push({id:id(),week:w,slot:a.id,requester:p,status:"open",note:typeof req.note==="string"?req.note.trim().slice(0,250):"",offers:[]});
-    notify(s,recipients,names(snap.config)[p]+" solicita cambiar «"+a.name+"» ("+addDays(w,a.day)+").",now);
+    notify(s,recipients," solicita cambiar «"+a.name+"» ("+addDays(w,a.day)+").",now,p);
     return sanitize(await repo.update(row,s),p);
   }
   const r=s.requests.find(r=>r.id===req.rid);ensure(r&&r.status==="open"&&r.week>=monday(now)&&r.week<=lastExchangeWeek(now),"Solicitud no disponible.",409);
@@ -354,7 +405,7 @@ export async function dispatch(repo,user,req,now=today()){
     ensure(r.requester===p,"No puedes cancelar esta petición.",403);r.status="cancelled";notify(s,r.offers.filter(o=>o.status==="pending").map(o=>o.person),"Solicitud de intercambio cancelada.",now);
   }else if(req.action==="offer"){
     const {snap,a,refs}=checkOffer(s,r,p,req.give,now);ensure(!r.offers.some(o=>o.person===p&&o.status==="pending"),"Ya tienes una oferta pendiente.");
-    r.offers.push({id:id(),person:p,give:refs,status:"pending"});notify(s,[r.requester],names(snap.config)[p]+" ha propuesto un intercambio para «"+a.name+"».",now);
+    r.offers.push({id:id(),person:p,give:refs,status:"pending"});notify(s,[r.requester]," ha propuesto un intercambio para «"+a.name+"».",now,p);
   }else if(["accept","reject","withdraw"].includes(req.action)){
     const o=r.offers.find(o=>o.id===req.oid);ensure(o&&o.status==="pending","Oferta no disponible.",409);
     if(req.action==="withdraw"){ensure(o.person===p,"No puedes retirar esta oferta.",403);o.status="withdrawn";notify(s,[r.requester],"Oferta retirada.",now);}

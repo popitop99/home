@@ -14,6 +14,7 @@ class Repo{
   async findInvite(code){return structuredClone([...this.rows.values()].find(r=>Object.values(r.state.invites).includes(code))||null);}
   async insert(state){const r={id:crypto.randomUUID(),revision:0,state};this.rows.set(r.id,structuredClone(r));return structuredClone(r);}
   async update(row,state){if(this.rows.get(row.id).revision!==row.revision)throw new Problem("Conflicto",409);const r={id:row.id,revision:row.revision+1,state};this.rows.set(r.id,structuredClone(r));return structuredClone(r);}
+  async remove(row){if(this.rows.get(row.id)?.revision!==row.revision)throw new Problem("Conflicto",409);this.rows.delete(row.id);for(const [id,d] of this.drafts)if(d.gid===row.id)this.drafts.delete(id);}
   async saveDraft(d){const id=crypto.randomUUID();this.drafts.set(id,structuredClone(d));return id;}
   async getDraft(id){return structuredClone(this.drafts.get(id)||null);}
 }
@@ -124,4 +125,83 @@ test("tareas del hogar: carga diaria razonable y cobertura completa",()=>{
  assert.equal(validatePlan(c,a).length,103);
  assert.ok(dailyVariance(a,c.members)<25000);
  assert.ok(Object.values(days).every(ds=>Math.max(...ds)-Math.min(...ds)<=40));
+});
+
+test("renombrar un miembro propaga el nombre sin modificar las tareas ni el saldo",async()=>{
+ const {op,repo,gid}=await setup(),initial=await op(u1,"get");
+ const plan=weekView(initial.state,now).plan;
+ const a=plan.find(a=>a.person==="p1"&&a.minutes===20),b=plan.find(a=>a.person==="p2"&&a.minutes===10);
+ await op(u1,"request",{slot:a.id});const r=(await op(u2,"get")).state.requests[0];
+ await op(u2,"offer",{rid:r.id,give:[b.id]});
+ const before=await op(u1,"get");const o=before.state.requests[0].offers[0];
+ const exchanged=await op(u1,"accept",{rid:r.id,oid:o.id});
+ const prior=await op(u2,"get");
+ await assert.rejects(op(u2,"rename-member",{member:"p1",name:"Otro nombre",revision:prior.revision}),e=>e.status===403);
+ await assert.rejects(op(u3,"rename-member",{member:"p2",name:"Otro nombre",revision:prior.revision}),e=>e.status===403);
+ // Simulate an existing, older notification without actor metadata.
+ const stored=repo.rows.get(gid);
+ const joined=stored.state.notifications.find(n=>n.text==="Luis se ha unido al grupo.");
+ delete joined.actor;delete joined.suffix;
+ const renamed=await op(u2,"rename-member",{member:"p2",name:"  Leo  ",revision:prior.revision});
+ const current=await op(u1,"get");
+ for(const v of [...current.state.versions,...Object.values(current.state.weeks)])assert.equal(v.config.members.find(m=>m.id==="p2").name,"Leo");
+ assert.equal(weekView(current.state,now).config.members.find(m=>m.id==="p2").name,"Leo");
+ assert.deepEqual(weekView(current.state,now).plan,weekView(exchanged.state,now).plan);
+ assert.deepEqual(balances(current.state,nextWeek(now)),balances(exchanged.state,nextWeek(now)));
+ assert.equal(current.state.requests[0].offers[0].person,"p2");
+ assert.ok(current.state.notifications.some(n=>n.text==="Leo se ha unido al grupo."));
+ assert.ok(current.state.notifications.some(n=>n.text.startsWith("Leo ha propuesto un intercambio")));
+ assert.equal(renamed.state.versions.at(-1).config.members[1].name,"Leo");
+ await assert.rejects(op(u1,"preview",{config:fixtures,revision:prior.revision}),e=>e.status===409);
+ // Names saved through the existing planning editor also update prior weeks.
+ const config=structuredClone(current.state.versions.at(-1).config);config.members[1].name="Luis Fernando";
+ const d=await op(u1,"preview",{config,revision:current.revision,keepBalance:true});
+ const approved=await op(u1,"approve",{draftId:d.draftId});
+ assert.equal(weekView(approved.state,now).config.members[1].name,"Luis Fernando");
+ assert.equal(weekView(approved.state,nextWeek(now)).config.members[1].name,"Luis Fernando");
+ assert.deepEqual(weekView(approved.state,now).plan,weekView(exchanged.state,now).plan);
+});
+
+test("recalcular permite conservar o reiniciar el saldo sin borrar el historial ni los intercambios",async()=>{
+ const {op}=await setup(),w2=nextWeek(now),w3=nextWeek(w2);
+ const current=await op(u1,"get"),base=weekView(current.state,now).plan;
+ const a=base.find(a=>a.person==="p1"&&a.minutes===10),b=base.find(a=>a.person==="p2"&&a.minutes===20);
+ await op(u1,"request",{slot:a.id,week:now});const r=(await op(u2,"get")).state.requests[0];
+ await op(u2,"offer",{rid:r.id,give:[{week:w2,slot:b.id}]});
+ const o=(await op(u1,"get")).state.requests[0].offers[0];
+ const exchanged=await op(u1,"accept",{rid:r.id,oid:o.id});
+ const historical=weekTimeline(exchanged.state,now,w2);
+ assert.deepEqual(historical.get(w2).after,{p1:10,p2:-10});
+ const keep=await op(u1,"preview",{config:fixtures,keepBalance:true,revision:exchanged.revision});
+ assert.equal(keep.proposal.from,w3);assert.equal(keep.proposal.keepBalance,true);
+ assert.deepEqual(keep.proposal.balance,{p1:10,p2:-10});
+ const reset=await op(u1,"preview",{config:fixtures,keepBalance:false,revision:exchanged.revision});
+ assert.equal(reset.proposal.protectedUntil,w2);assert.equal(reset.proposal.from,w3);
+ assert.equal(reset.proposal.resetBalance,true);assert.deepEqual(reset.proposal.balance,{});
+ assert.deepEqual(reset.proposal.plan,reset.proposal.base);
+ assert.deepEqual(balances((await op(u1,"get")).state,w3),{p1:10,p2:-10}); // preview cannot reset
+ const approved=await op(u1,"approve",{draftId:reset.draftId});
+ assert.deepEqual(weekTimeline(approved.state,now,w2),historical);
+ assert.deepEqual(balances(approved.state,w3),{});
+ assert.equal(approved.state.versions.at(-1).resetBalance,true);
+ assert.equal(approved.state.requests[0].status,"accepted");
+ const again=await op(u1,"preview",{config:fixtures,keepBalance:true,revision:approved.revision});
+ const reapplied=await op(u1,"approve",{draftId:again.draftId});
+ assert.deepEqual(balances(reapplied.state,w3),{});
+ assert.equal(reapplied.state.versions.at(-1).resetBalance,true);
+});
+
+test("cualquier miembro puede eliminar el grupo solo tras confirmar, no un tercero",async()=>{
+ const {op,repo,gid}=await setup(),other=await dispatch(repo,u1,{action:"create",name:"Otro grupo"},now);
+ const current=await op(u2,"get"),draft=await op(u1,"preview",{config:fixtures});
+ await assert.rejects(op(u3,"delete-group",{confirm:true,revision:current.revision}),e=>e.status===403);
+ await assert.rejects(op(u2,"delete-group",{confirm:false,revision:current.revision}),e=>e.status===400);
+ await assert.rejects(op(u2,"delete-group",{confirm:true,revision:current.revision-1}),e=>e.status===409);
+ assert.ok(await repo.get(gid));
+ assert.deepEqual(await op(u2,"delete-group",{confirm:true,revision:current.revision}),{deleted:true});
+ assert.equal(await repo.get(gid),null);
+ assert.equal(await repo.getDraft(draft.draftId),null);
+ assert.ok(await repo.get(other.id));
+ assert.deepEqual((await dispatch(repo,u2,{action:"list"},now)).groups,[]);
+ await assert.rejects(op(u1,"get"),e=>e.status===404);
 });

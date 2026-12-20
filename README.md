@@ -30,6 +30,12 @@ El cálculo respeta la frecuencia, los días, las duraciones, las personas autor
 - El saldo (minutos asignados menos minutos objetivo de cada semana) se acumula según los porcentajes vigentes en cada fecha. Tras los intercambios, el motor ajusta las semanas posteriores para reducir el saldo; si no es posible compensarlo exactamente, queda pendiente.
 - Los cambios administrativos de porcentajes y plantilla requieren una propuesta aprobada. Si hay intercambios futuros confirmados, la nueva plantilla entra en vigor después de la última semana protegida.
 
+### Nombres, reinicio de saldo y eliminación de grupos
+
+- En **Ajustes del grupo**, cada miembro puede cambiar su nombre; los administradores también pueden cambiar el de los demás. El nombre se actualiza en la configuración, los calendarios (incluidas semanas anteriores), intercambios y avisos, manteniendo los identificadores, las tareas y los saldos. Los nombres editados al configurar el reparto se sincronizan al aprobar la propuesta.
+- Al recalcular una planificación existente se puede conservar el saldo acumulado o empezar de cero desde la fecha de aplicación de la nueva plantilla. El saldo histórico y los intercambios confirmados se conservan. Cancelar la propuesta no modifica los datos.
+- Cualquier miembro vinculado puede eliminar el grupo en **Ajustes del grupo → Eliminar grupo definitivamente**, con una confirmación explícita. Se elimina el grupo para todos, incluidos los borradores, invitaciones, historial, intercambios y avisos. No se eliminan cuentas de usuario ni otros grupos.
+
 La Edge Function almacena grupos y borradores privados, valida permisos, calcula la propuesta en el servidor, y emplea revisiones para impedir que dos cambios simultáneos se sobrescriban. Los avisos internos se revisan cada 30 segundos. No hay aún correo de avisos de tareas, WhatsApp ni notificaciones push.
 
 **Seguridad:** el origen de producción de la función está limitado en CORS a `https://popitop99.github.io` (y localhost para pruebas); la función requiere sesión validada y pertenencia al grupo en todas las operaciones. Los códigos de invitación son aleatorios de un solo uso, la configuración privada nunca vive en GitHub. Mantén copias de seguridad y revisa autenticación, límites de peticiones y seguridad antes de abrirlo al público a gran escala.
