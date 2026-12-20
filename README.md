@@ -19,6 +19,10 @@ La web incluye un **modo demostración local**, con un grupo ficticio de cuatro 
 5. Edita [docs/config.js](docs/config.js) con la URL del proyecto y la clave **publishable** (o la antigua clave anon). Esas dos configuraciones son públicas por diseño. **Nunca** subas una clave secret, service_role o credenciales de base de datos a GitHub.
 6. Comprueba en la web que se pueden registrar dos cuentas, crear y compartir un grupo y confirmar intercambios entre ellas.
 
+### Reparto uniforme durante la semana
+
+El cálculo respeta la frecuencia, los días, las duraciones, las personas autorizadas y las asignaciones fijas. Prioriza el objetivo semanal de cada miembro (incluido el saldo de compensación). Entre repartos con el mismo error semanal, busca reducir la suma de las diferencias cuadráticas entre los minutos diarios de cada persona y su media diaria. Si ambos objetivos empatan, intenta conservar las asignaciones anteriores. Es una búsqueda heurística: no garantiza un óptimo global cuando hay restricciones, pero no empeora el equilibrio semanal de la solución de referencia. La revisión de la propuesta muestra los minutos diarios por persona. Las planificaciones ya aprobadas no se recalculan retroactivamente: el nuevo algoritmo se aplica al aprobar una nueva propuesta.
+
 ### Intercambios entre semanas y compensación
 
 - Se puede solicitar un turno pendiente de la semana actual o de las 12 siguientes y ofrecer uno o varios turnos de cualquiera de esas semanas, siempre que ambos miembros puedan hacer las tareas.
