@@ -287,3 +287,70 @@ test("una tarea eliminada de la plantilla no borra un intercambio confirmado fut
  assert.equal(weekView(state,w2).plan.filter(x=>x.task==="other").length,1);
  assert.equal(weekView(state,nextWeek(w2)).plan.filter(x=>x.task==="other").length,0);
 });
+
+test("restricciones diarias y específicas se combinan sin perder las manuales",()=>{
+ const raw=structuredClone(fixtures);
+ raw.members[0].restrictedDays=[0,3];
+ raw.tasks[0].restrictions={p1:[0,1],p2:[2]};
+ const c=validateConfig(raw),plan=allocate(c,[],{p1:-100,p2:100});
+ assert.equal(plan.length,21);
+ assert.ok(plan.every(a=>a.eligible.includes(a.person)));
+ assert.ok(plan.filter(a=>[0,3].includes(a.day)).every(a=>a.person==="p2"));
+ assert.ok(plan.filter(a=>a.task==="daily"&&a.day===1).every(a=>a.person==="p2"));
+ assert.ok(plan.filter(a=>a.task==="daily"&&a.day===2).every(a=>a.person==="p1"));
+ assert.equal(validatePlan(c,plan).length,plan.length);
+ const bad=plan.map(a=>a.task==="other"&&a.day===0?{...a,person:"p1"}:a);
+ assert.throws(()=>validatePlan(c,bad),/no autorizada/);
+ assert.throws(()=>validateConfig({...raw,pins:{"other:0:1":"p1"}}),/Asignación fija no compatible/);
+ const exported=validateConfig(JSON.parse(JSON.stringify(c)));
+ assert.deepEqual(exported,c);
+ const modified=structuredClone(exported);delete modified.members[0].restrictedDays;
+ const next=validateConfig(modified);
+ assert.deepEqual(expand(next).find(a=>a.task==="daily"&&a.day===0).eligible,["p2"]);
+ assert.deepEqual(expand(next).find(a=>a.task==="other"&&a.day===0).eligible,["p1","p2"]);
+ next.tasks.push({...next.tasks[0],id:"new",restrictions:{}});
+ next.members[0].restrictedDays=[5];
+ assert.deepEqual(expand(next).find(a=>a.task==="new"&&a.day===5).eligible,["p2"]);
+});
+
+test("rechaza configuraciones inviables, días incorrectos y miembros desconocidos",()=>{
+ const raw=structuredClone(fixtures);
+ raw.members[0].restrictedDays=[0];raw.tasks[0].restrictions={p2:[0]};
+ assert.throws(()=>validateConfig(raw),/ningún miembro disponible.*Diaria.*Lunes/);
+ raw.tasks[0].restrictions={ghost:[0]};
+ assert.throws(()=>validateConfig(raw),/Miembro desconocido/);
+ raw.tasks[0].restrictions={p1:[7]};
+ assert.throws(()=>validateConfig(raw),/Días de restricción no válidos/);
+ raw.tasks[0].restrictions={p1:[1]};
+ raw.members[0].restrictedDays=["1"];
+ assert.throws(()=>validateConfig(raw),/Días de restricción no válidos/);
+});
+
+test("reparto restringido comienza mañana, también en futuras compensaciones e intercambios",async()=>{
+ const {op}=await setup(),original=(await op(u1,"get")).state;
+ const raw=structuredClone(fixtures);
+ raw.members[0].restrictedDays=[0,1];
+ raw.tasks[0].restrictions={p2:[2]};
+ const d=await op(u1,"preview",{config:raw,keepBalance:true});
+ const state=(await op(u1,"approve",{draftId:d.draftId})).state;
+ assert.deepEqual(weekView(state,now).plan.filter(a=>a.day===0),weekView(original,now).plan.filter(a=>a.day===0));
+ for(const w of [now,nextWeek(now),addDays(now,14)]){
+  const plan=weekView(state,w).plan.filter(a=>w!==now||a.day>=1);
+  assert.ok(plan.every(a=>a.eligible.includes(a.person)));
+  assert.ok(plan.filter(a=>[0,1].includes(a.day)).every(a=>a.person==="p2"));
+  assert.ok(plan.filter(a=>a.day===2&&a.task==="daily").every(a=>a.person==="p1"));
+ }
+ const w=nextWeek(now),blocked=weekView(state,w).plan.find(a=>a.day===1);
+ await assert.rejects(op(u2,"request",{week:w,slot:blocked.id}),/Ningún otro miembro/);
+});
+
+test("una restricción incompatible con un intercambio confirmado se rechaza antes de aprobar",async()=>{
+ const {op}=await setup(),w=nextWeek(now),base=weekView((await op(u1,"get")).state,w).plan;
+ const a=base.find(a=>a.person==="p1"),b=base.find(a=>a.person==="p2");
+ await op(u1,"request",{week:w,slot:a.id});const r=(await op(u2,"get")).state.requests[0];
+ await op(u2,"offer",{rid:r.id,give:[{week:w,slot:b.id}]});
+ const o=(await op(u1,"get")).state.requests[0].offers[0];
+ await op(u1,"accept",{rid:r.id,oid:o.id});
+ const raw=structuredClone(fixtures);raw.members[1].restrictedDays=[a.day];
+ await assert.rejects(op(u1,"preview",{config:raw}),/intercambio confirmado/);
+});

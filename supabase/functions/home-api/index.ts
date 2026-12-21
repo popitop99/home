@@ -82,7 +82,7 @@ Deno.serve(async (req: Request) => {
     const raw=await req.text();if(raw.length>1_000_000)throw new Problem("Petición demasiado grande.",413);
     let body;
     try{body=JSON.parse(raw);}catch{throw new Problem("JSON no válido.");}
-    if (["preview","approve"].includes(body?.action) && body.planningVersion!==7) {
+    if (["preview","approve"].includes(body?.action) && body.planningVersion!==8) {
       throw new Problem("Hay una nueva versión de EnCasa. Recarga con Ctrl + F5 antes de calcular o aprobar.",409);
     }
     const name=typeof user.user_metadata?.name==="string"?user.user_metadata.name.trim().slice(0,60):"";
