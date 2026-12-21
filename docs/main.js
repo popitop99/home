@@ -1,7 +1,7 @@
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from "./config.js";
 import { DAYS, today, monday, addDays, nextWeek, latest, names, isAdmin, weekView, weekTimeline, balances, stats, changes, lastExchangeWeek, offerRefs, refKey,
-  validateConfig, allocate, dispatch, Problem, initialState } from "./domain.mjs?v=7";
-import { mountEditor } from "./editor.js?v=6";
+  validateConfig, allocate, dispatch, Problem, initialState } from "./domain.mjs?v=8";
+import { mountEditor } from "./editor.js?v=8";
 
 const app=document.getElementById("app"),ready=Boolean(SUPABASE_URL&&SUPABASE_PUBLISHABLE_KEY);
 let supabase=null,session=null,activeUser=null,demo=false,groups=[],group=null,screen="groups",week=monday(),view="mine",matrix=false,preview=null;
@@ -173,15 +173,16 @@ function adminScreen(){
  layout(header("Configurar reparto","Los cambios de la planificación requieren tu aprobación.",btn("↓ Exportar JSON","export"))+`
  <form id="config-form"><input type="hidden" id="config-payload"><section class="panel"><h2>Grupo</h2><label>Nombre<input id="group-name" required maxlength="100"></label></section>
  <section class="panel">${sectionHead("Miembros y porcentajes","El porcentaje se mide en minutos de trabajo.",'<button type="button" class="secondary" id="add-member">+ Miembro</button>')}<div id="member-grid" class="member-grid"></div><div id="share-total" class="share-total"></div><p class="fine muted">Los códigos de invitación aparecen después de aprobar los nuevos miembros.</p></section>
- <section class="panel">${sectionHead("Tareas recurrentes","Duración, frecuencia y personas autorizadas.",'<button type="button" class="secondary" id="add-task">+ Tarea</button>')}<div id="task-grid" class="task-grid"></div></section>
+ <section class="panel">${sectionHead("Tareas recurrentes","Duración, frecuencia, personas autorizadas y restricciones.",'<div class="row"><button type="button" class="secondary" id="view-restrictions">Ver restricciones</button><button type="button" class="secondary" id="add-task">+ Tarea</button></div>')}<div id="task-grid" class="task-grid"></div></section>
  <section class="panel">${sectionHead("Asignaciones concretas","Fija opcionalmente un turno y ajusta los demás.",'<button type="button" class="secondary" id="add-pin">+ Fijar turno</button>')}<div id="pin-grid" class="member-grid"></div></section>
  <section class="panel">${sectionHead("Importar configuración","Carga un JSON para crear datos rápidamente.",'<a class="secondary compact" href="./example.json" download>↓ Ejemplo JSON</a>')}<div class="import-row"><input type="file" id="json-file" accept=".json,application/json"><button type="button" class="secondary" id="load-example" data-url="./example.json">Cargar ejemplo</button></div><label class="check-line"><input type="checkbox" id="respect-plan">Usar la planificación incluida en el JSON, si existe</label><p class="muted fine" id="import-status">No se modifica el grupo hasta aprobar.</p></section>
  <div class="sticky-actions"><div><strong>Revisar antes de aplicar</strong><small>Se mostrarán los cambios propuestos.</small></div><button class="primary" type="submit">Calcular y revisar →</button></div></form>
+ <dialog id="restrictions-dialog" class="choice-dialog restrictions-dialog" aria-labelledby="restrictions-title"><div class="section-head"><div><h2 id="restrictions-title">Ver restricciones</h2><p class="muted fine">Vista semanal de todas las tareas y miembros, incluidos los cambios aún sin aprobar.</p></div><button type="button" class="secondary compact" id="close-restrictions">Cerrar</button></div><label>Miembro<select id="restrictions-filter"></select></label><div class="restriction-legend"><span><i class="restriction-mark daily">×</i> Restricción diaria</span><span><i class="restriction-mark task">×</i> Restricción de tarea</span><span><i class="restriction-mark available">✓</i> Disponible</span><span><i class="restriction-mark unauthorized">–</i> No autorizado</span><span><i class="restriction-mark inactive">·</i> No programada</span></div><div class="table-scroll" id="restrictions-table"></div></dialog>
  <dialog id="balance-dialog" class="choice-dialog" aria-labelledby="balance-title"><h2 id="balance-title">¿Conservar el saldo acumulado?</h2><p class="muted">El nuevo reparto empezará mañana. Conserva el saldo acumulado hasta hoy para compensarlo desde mañana, o empieza con cero minutos de saldo para todos. Se conservarán las tareas de hoy y los intercambios confirmados.</p><div class="stack"><button type="button" class="primary" data-balance="keep">Sí, conservar y compensar el saldo</button><button type="button" class="secondary" data-balance="reset">No, empezar con saldo cero</button><button type="button" class="text-btn" data-balance="cancel">Cancelar</button></div></dialog>`);
  mountEditor(c,{owner_id:s.owner,owner:group.member===s.owner,links:s.links,invites:s.invites},async(payload,useImported)=>guard(async()=>{
   const keepBalance=s.versions.some(v=>v.plan.length)?await chooseBalance():true;
   if(keepBalance===null)return;
-  preview=await call("preview",{gid:group.id,revision:group.revision,config:payload,useImported,keepBalance,planningVersion:7});
+  preview=await call("preview",{gid:group.id,revision:group.revision,config:payload,useImported,keepBalance,planningVersion:8});
   if(!preview.proposal.dayStart){preview=null;throw new Error("La actualización del cálculo aún se está publicando. Recarga la página y vuelve a intentarlo.");}
   screen="preview";render();
  }));
@@ -284,7 +285,7 @@ document.addEventListener("click",e=>{const b=e.target.closest("[data-action]");
     const gid=group.id;await call("delete-group",{gid,revision:group.revision,confirm:true});
     group=null;preview=null;screen="groups";groups=groups.filter(g=>g.id!==gid);say("Grupo eliminado.");render();return;
   }
-  if(a==="approve"){const start=preview.proposal.from;await mutate("approve",{draftId:preview.draftId,planningVersion:7});preview=null;screen="dashboard";view="group";week=monday(start);say("Planificación aprobada.");return render();}
+  if(a==="approve"){const start=preview.proposal.from;await mutate("approve",{draftId:preview.draftId,planningVersion:8});preview=null;screen="dashboard";view="group";week=monday(start);say("Planificación aprobada.");return render();}
   
   if(["accept","reject","withdraw","cancel"].includes(a)){await mutate(a,{rid:b.dataset.rid,oid:b.dataset.oid});say(a==="accept"?"Intercambio confirmado.":"Solicitud actualizada.");return render();}
   if(a==="read-notices"){await mutate(a);return render();}

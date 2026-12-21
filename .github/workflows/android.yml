@@ -19,8 +19,19 @@ jobs:
         with:
           path: ~/.android/encasa-debug.keystore
           key: encasa-android-test-signing-v1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Build and verify signed APK
         run: bash android/build.sh
+      - name: Verify the original signing certificate
+        run: |
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs android/out/EnCasa.apk | tee android/out/certificate.txt
+          grep -Fi 'Signer #1 certificate SHA-256 digest: 0b1321dc9481be13cb8b66eeff21b6d51bf24b950624ffde39f28a91169e8f07' android/out/certificate.txt
+      - name: Verify packaged scheduling code and calendar refresh
+        run: |
+          cmp docs/domain.mjs android/out/staged/domain.mjs
+          node --test android/tests/calendar-refresh.test.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: EnCasa-Android

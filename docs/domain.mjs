@@ -20,12 +20,34 @@ const memberOf=(s,u)=>Object.keys(s.links).find(p=>s.links[p]===u);
 function clean(x,label,max=100){ensure(typeof x==="string"&&x.trim().length>0&&x.trim().length<=max,label+": escribe un valor válido.");return x.trim();}
 function ident(x){ensure(typeof x==="string"&&/^[A-Za-z0-9_-]{1,60}$/.test(x)&&!["__proto__","constructor","prototype"].includes(x),"Identificador no válido.");return x;}
 function numeric(x,lo,hi,label,integer=false){ensure((typeof x==="number"||typeof x==="string"&&x.trim()!=="")&&Number.isFinite(Number(x)),label+": número no válido.");let v=Number(x);ensure(v>=lo&&v<=hi&&(!integer||Number.isInteger(v)),label+": valor fuera de rango.");return v;}
-export function expand(config){return config.tasks.flatMap(t=>t.days.flatMap(day=>Array.from({length:t.times},(_,i)=>({id:t.id+":"+day+":"+(i+1),task:t.id,name:t.name,day,turn:i+1,turns:t.times,minutes:t.minutes,eligible:[...t.eligible]}))));}
+// Store global and task-specific restrictions independently. Their union is
+// the effective prohibition; removing a global day never erases a manual one.
+export function restrictionSource(member,task,day){
+  if(member?.restrictedDays?.includes(day))return "daily";
+  if(member&&task?.restrictions&&own(task.restrictions,member.id)&&task.restrictions[member.id].includes(day))return "task";
+  return null;
+}
+export function eligibleForDay(config,task,day){
+  return task.eligible.filter(p=>!restrictionSource(config.members.find(m=>m.id===p),task,day));
+}
+export function expand(config){return config.tasks.flatMap(t=>t.days.flatMap(day=>Array.from({length:t.times},(_,i)=>({id:t.id+":"+day+":"+(i+1),task:t.id,name:t.name,day,turn:i+1,turns:t.times,minutes:t.minutes,eligible:eligibleForDay(config,t,day)}))));}
+function restrictedDays(raw,label){
+  ensure(Array.isArray(raw)&&raw.length<=7&&raw.every(d=>Number.isInteger(d)&&d>=0&&d<=6),"Días de restricción no válidos: "+label+".");
+  return unique(raw).sort((a,b)=>a-b);
+}
+function taskRestrictions(raw,mids,name){
+  ensure(record(raw),"Restricciones no válidas: "+name+".");
+  const entries=Object.entries(raw).map(([p,days])=>{
+    ensure(mids.includes(p),"Miembro desconocido en restricciones de "+name+".");
+    return [p,restrictedDays(days,name)];
+  });
+  return dict(entries.filter(([,days])=>days.length));
+}
 export function validateConfig(raw){
   ensure(record(raw),"El JSON debe ser un objeto.");
   ensure(Array.isArray(raw.members)&&raw.members.length>=1&&raw.members.length<=24,"Entre 1 y 24 miembros.");
   ensure(Array.isArray(raw.tasks)&&raw.tasks.length<=100,"Como máximo 100 tareas.");
-  const members=raw.members.map(m=>{ensure(record(m),"Miembro no válido.");const share=numeric(m.share,0,100,"Porcentaje");ensure(Math.abs(share*100-Math.round(share*100))<1e-6,"Usa hasta dos decimales en el porcentaje.");return {id:ident(m.id),name:clean(m.name,"Nombre",60),share,admin:m.admin===true};});
+  const members=raw.members.map(m=>{ensure(record(m),"Miembro no válido.");const share=numeric(m.share,0,100,"Porcentaje");ensure(Math.abs(share*100-Math.round(share*100))<1e-6,"Usa hasta dos decimales en el porcentaje.");const days=restrictedDays(m.restrictedDays??[],m.name);return {id:ident(m.id),name:clean(m.name,"Nombre",60),share,admin:m.admin===true,...(days.length?{restrictedDays:days}:{})};});
   const mids=members.map(m=>m.id);
   ensure(unique(mids).length===mids.length,"Identificadores de miembros repetidos.");
   ensure(Math.abs(members.reduce((s,m)=>s+m.share,0)-100)<1e-5,"Los porcentajes deben sumar 100 %.");
@@ -37,11 +59,14 @@ export function validateConfig(raw){
     let days,times;
     if(t.frequency==="daily"){days=[0,1,2,3,4,5,6];times=numeric(t.times??1,1,6,"Veces al día",true);}
     else{ensure(Array.isArray(t.days)&&t.days.length>0&&t.days.length<=7,"Marca los días de "+name+".");days=unique(t.days.map(d=>numeric(d,0,6,"Día",true))).sort((a,b)=>a-b);times=1;}
-    return {id:ident(t.id),name,minutes:numeric(t.minutes,1,1440,"Minutos",true),frequency:t.frequency,times,days,eligible:unique(t.eligible)};
+    const restrictions=taskRestrictions(t.restrictions??{},mids,name);
+    return {id:ident(t.id),name,minutes:numeric(t.minutes,1,1440,"Minutos",true),frequency:t.frequency,times,days,eligible:unique(t.eligible),...(Object.keys(restrictions).length?{restrictions}:{})};
   });
   ensure(unique(tasks.map(t=>t.id)).length===tasks.length,"Identificadores de tareas repetidos.");
   const c={name:clean(raw.name,"Nombre del grupo"),members,tasks,pins:{}};
   const slots=expand(c);ensure(slots.length<=500,"Como máximo 500 turnos por semana.");
+  const impossible=slots.find(a=>!a.eligible.length);
+  ensure(!impossible,"No queda ningún miembro disponible para «"+impossible?.name+"» el "+DAYS[impossible?.day]+". Revisa las restricciones y las personas autorizadas.");
   const pins=raw.pins??{};ensure(record(pins),"Asignaciones fijas no válidas.");
   const ss=new Map(slots.map(a=>[a.id,a]));
   for(const [sid,p] of Object.entries(pins)){ensure(ss.get(sid)?.eligible.includes(p),"Asignación fija no compatible: "+sid);c.pins[sid]=p;}
@@ -355,7 +380,13 @@ function periodPlan(config,templateBase,previous,balance,startDay,protectedTurns
  // The new percentages/targets refer only to the remaining real minutes.
  const slotMap=new Map(byDay(expand(config),startDay).map(a=>[a.id,a]));
  const pins={...config.pins};
- for(const a of protectedTurns){slotMap.set(a.id,a);pins[a.id]=a.person;}
+ for(const a of protectedTurns){
+  // Keep the accepted assignment, but refresh restrictions for potential
+  // further exchanges, even when the task was removed from the template.
+  const task=config.tasks.find(t=>t.id===a.task);
+  const eligible=a.eligible.filter(p=>!restrictionSource(config.members.find(m=>m.id===p),task,a.day));
+  slotMap.set(a.id,{...a,eligible});pins[a.id]=a.person;
+ }
  const slots=[...slotMap.values()].sort((a,b)=>a.day-b.day);
  const prior=byDay(previous,startDay),span=7-startDay;
  let base;
@@ -406,6 +437,12 @@ export function prepare(s,p,raw,useImported,now,keepBalance=true){
   if(p!==s.owner)ensure(c.members.every(m=>m.admin===(old.members.find(x=>x.id===m.id)?.admin??false)),"Solo el propietario puede nombrar administradores.",403);
   const effective=addDays(now,1),w=monday(effective),startDay=dayIndex(effective);
   const oldSnap=weekView(s,w),protectedByWeek=protectedSlots(s,effective);
+  // A new restriction must not silently break a previously agreed exchange.
+  // Stop before saving any proposal, including conflicts in later weeks.
+  for(const [date,turns] of protectedByWeek)for(const a of turns){
+    const member=nm.get(a.person),task=c.tasks.find(t=>t.id===a.task);
+    ensure(!restrictionSource(member,task,a.day),"La restricción de "+member?.name+" entra en conflicto con un intercambio confirmado: «"+a.name+"» del "+addDays(date,a.day)+". Revisa esa restricción.");
+  }
   const templateBase=useImported&&raw.plan?validatePlan(c,raw.plan):allocate(c,latestPlan(s));
   // Always use the actual prior balance through today, without a previously
   // scheduled reset for tomorrow. The latest approved choice wins.

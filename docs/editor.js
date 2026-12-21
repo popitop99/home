@@ -1,3 +1,5 @@
+import { eligibleForDay, restrictionSource } from "./domain.mjs?v=8";
+
 export function mountEditor(initial,meta,onPreview){
   const form = document.getElementById("config-form");
   if (!form) return;
@@ -35,6 +37,51 @@ export function mountEditor(initial,meta,onPreview){
     const b=make("button", cls, text); b.type="button"; b.disabled=disabled;
     b.addEventListener("click",action); return b;
   }
+  const toggleDay=(days,day,checked)=>checked?[...new Set([...days,day])].sort((a,b)=>a-b):days.filter(d=>d!==day);
+  function dayChecks(days,action,automatic=[]){
+    const chips=make("div","chips restriction-days");
+    dayNames.forEach((d,i)=>{
+      const inherited=automatic.includes(i);
+      const chip=check(d,inherited||days.includes(i),v=>action(i,v),inherited);
+      chip.title=daysFull[i]+(inherited?" · Restricción diaria"+(days.includes(i)?" y específica":""):"");
+      chip.querySelector("input").setAttribute("aria-label",chip.title);
+      if(inherited)chip.classList.add("inherited-day");
+      chips.append(chip);
+    });
+    return chips;
+  }
+  function taskRestrictions(t){
+    const section=make("div","restriction-section");
+    section.append(make("h3","","Restricciones"),make("p","fine muted","Marca los días en que un miembro no puede realizar esta tarea."));
+    const rows=make("div","restriction-rows");
+    const rules=t.restrictions??{};
+    const select=make("select");select.setAttribute("aria-label","Miembro al que se añade una restricción");
+    const placeholder=make("option","","Seleccionar miembro…");placeholder.value="";select.append(placeholder);
+    for(const m of config.members){
+      const inherited=m.restrictedDays??[];
+      if(!Object.hasOwn(rules,m.id)&&!inherited.length){
+        const option=make("option","",m.name||"Sin nombre");option.value=m.id;select.append(option);continue;
+      }
+      const manual=rules[m.id]??[],line=make("div","restriction-line");
+      const name=make("div","restriction-person",m.name||"Sin nombre");
+      if(inherited.length)name.append(make("small","muted","Incluye restricciones diarias"));
+      line.append(name,dayChecks(manual,(day,v)=>{t.restrictions=rules;rules[m.id]=toggleDay(rules[m.id]??[],day,v);pins();},inherited));
+      if(Object.hasOwn(rules,m.id))line.append(btn(inherited.length?"Quitar específicas":"Quitar",()=>{
+        delete rules[m.id];section.replaceWith(taskRestrictions(t));pins();
+      },"delete-btn"));
+      rows.append(line);
+    }
+    if(!rows.children.length)rows.append(make("p","fine muted","Sin restricciones."));
+    const add=btn("+ Añadir miembro",()=>{
+      if(!select.value)return;
+      t.restrictions=rules;rules[select.value]=[];section.replaceWith(taskRestrictions(t));pins();
+    },"secondary compact",true);
+    select.disabled=select.options.length===1;
+    select.addEventListener("change",()=>add.disabled=!select.value);
+    const controls=make("div","restriction-add");controls.append(select,add);
+    section.append(rows,controls);
+    return section;
+  }
   function shareTotal() {
     const total = config.members.reduce((s,m)=>s+Number(m.share),0);
     el("share-total").textContent="Total: "+total.toFixed(2).replace(/\.00$/,"")+" % de 100 %";
@@ -49,7 +96,7 @@ export function mountEditor(initial,meta,onPreview){
       row.append(check(m.id===meta.owner_id?"Propietario/a":"Administrador/a",m.admin||m.id===meta.owner_id,v=>m.admin=v,!meta.owner||m.id===meta.owner_id));
       row.append(btn("Quitar",()=>{
         config.members=config.members.filter(x=>x.id!==m.id);
-        config.tasks.forEach(t=>t.eligible=t.eligible.filter(x=>x!==m.id));
+        config.tasks.forEach(t=>{t.eligible=t.eligible.filter(x=>x!==m.id);if(t.restrictions)delete t.restrictions[m.id];});
         render();
       },"delete-btn",m.id===meta.owner_id||Object.hasOwn(meta.links,m.id)));
       const invite=make("div","invite");
@@ -60,7 +107,11 @@ export function mountEditor(initial,meta,onPreview){
           catch(_){ el("import-status").textContent="Selecciona y copia el código manualmente."; }
         },"small-btn"));
       }else invite.append(make("span","","Invitación disponible después de aprobar."));
-      row.append(invite); grid.append(row);
+      row.append(invite);
+      const daily=make("div","member-daily restriction-section");
+      daily.append(make("h3","","Restricciones diarias"),make("p","fine muted","No asignar ninguna tarea en los días marcados."),
+        dayChecks(m.restrictedDays??[],(day,v)=>{m.restrictedDays=toggleDay(m.restrictedDays??[],day,v);tasks();pins();}));
+      row.append(daily);grid.append(row);
     });
     shareTotal();
   }
@@ -84,7 +135,7 @@ export function mountEditor(initial,meta,onPreview){
       }
       const node=make("div");node.append(make("div","field-label","Quién puede realizarla"));const chips=make("div","chips");
       config.members.forEach(m=>chips.append(check(m.name||"Sin nombre",t.eligible.includes(m.id),v=>{t.eligible=v?[...t.eligible,m.id]:t.eligible.filter(x=>x!==m.id);pins();})));
-      node.append(chips);row.append(node);grid.append(row);
+      node.append(chips);row.append(node,taskRestrictions(t));grid.append(row);
     });
   }
   function allSlots(){
@@ -92,7 +143,7 @@ export function mountEditor(initial,meta,onPreview){
     for(const t of config.tasks){
       for(const d of t.days||[]){
         for(let n=1;n<=(t.frequency==="daily"?Math.min(6,t.times||1):1);n++){
-          out.push({id:t.id+":"+d+":"+n, label:(t.name||"Tarea sin nombre")+" · "+daysFull[d]+" · T"+n, eligible:t.eligible});
+          out.push({id:t.id+":"+d+":"+n, label:(t.name||"Tarea sin nombre")+" · "+daysFull[d]+" · T"+n, eligible:eligibleForDay(config,t,d)});
         }
       }
     }
@@ -130,6 +181,46 @@ export function mountEditor(initial,meta,onPreview){
     if(choice){config.pins[choice.id]=choice.eligible[0];pins();}
     else el("pin-grid").append(make("p","muted","No hay más turnos compatibles."));
   });
+  const overview=el("restrictions-dialog"),filter=el("restrictions-filter");
+  function overviewTable(){
+    const area=el("restrictions-table");area.replaceChildren();
+    const table=make("table","restrictions-table"),head=make("thead"),tr=make("tr");
+    ["Miembro","Tarea",...dayNames].forEach((label,i)=>{
+      const th=make("th","",label);th.scope="col";if(i>=2)th.title=daysFull[i-2];tr.append(th);
+    });head.append(tr);table.append(head);
+    for(const m of config.members.filter(m=>!filter.value||m.id===filter.value)){
+      const body=make("tbody");
+      const tasks=[null,...config.tasks];
+      tasks.forEach((t,index)=>{
+        const row=make("tr",index===0?"restriction-group-start":"");
+        if(index===0){const th=make("th","restriction-member",m.name||"Sin nombre");th.scope="rowgroup";th.rowSpan=tasks.length;row.append(th);}
+        row.append(make("td",t?"":"restriction-global",t?.name||(!t?"Todas las tareas":"Tarea sin nombre")));
+        dayNames.forEach((_,day)=>{
+          let state=restrictionSource(m,t,day),label,symbol;
+          if(state==="daily"){label="Restricción diaria";symbol="×";}
+          else if(state==="task"){label="Restricción de esta tarea";symbol="×";}
+          else if(t&&!t.eligible.includes(m.id)){state="unauthorized";label="No autorizado";symbol="–";}
+          else if(t&&!t.days.includes(day)){state="inactive";label="No programada";symbol="·";}
+          else{state="available";label=t?"Disponible":"Sin restricción diaria";symbol="✓";}
+          const td=make("td","restriction-cell");
+          const mark=make("span","restriction-mark "+state,symbol);
+          mark.title=daysFull[day]+" · "+label;
+          mark.setAttribute("aria-label",mark.title);
+          td.append(mark);row.append(td);
+        });
+        body.append(row);
+      });
+      table.append(body);
+    }
+    area.append(table);
+  }
+  el("view-restrictions").addEventListener("click",()=>{
+    filter.replaceChildren();const all=make("option","","Todos los miembros");all.value="";filter.append(all);
+    config.members.forEach(m=>{const o=make("option","",m.name||"Sin nombre");o.value=m.id;filter.append(o);});
+    overviewTable();overview.showModal();
+  });
+  filter.addEventListener("change",overviewTable);
+  el("close-restrictions").addEventListener("click",()=>overview.close());
   function render(){el("group-name").value=config.name;members();tasks();pins();}
   el("group-name").addEventListener("input",e=>config.name=e.target.value);
   el("add-member").addEventListener("click",()=>{config.members.push({id:id("p"),name:"",share:0,admin:false});render();});
@@ -137,8 +228,20 @@ export function mountEditor(initial,meta,onPreview){
   function importJSON(raw){
     if(!raw||typeof raw.name!=="string"||!Array.isArray(raw.members)||!Array.isArray(raw.tasks))throw new Error("Se requiere name, members y tasks.");
     if(raw.members.length>24||raw.tasks.length>100)throw new Error("Demasiados miembros o tareas.");
-    const next={name:raw.name,members:raw.members.map(m=>({id:String(m.id),name:String(m.name??""),share:Number(m.share),admin:m.admin===true})),
-      tasks:raw.tasks.map(t=>({id:String(t.id),name:String(t.name??""),minutes:Number(t.minutes),frequency:t.frequency,times:Number(t.times??1),days:t.frequency==="daily"?[0,1,2,3,4,5,6]:Array.isArray(t.days)?t.days:[],eligible:Array.isArray(t.eligible)?t.eligible:[]}))};
+    const checkedDays=(v)=>{
+      if(!Array.isArray(v)||v.length>7||!v.every(d=>Number.isInteger(d)&&d>=0&&d<=6))throw new Error("Días de restricción no válidos.");
+      return [...new Set(v)].sort((a,b)=>a-b);
+    };
+    const mids=raw.members.map(m=>String(m.id));
+    const checkedRules=(v)=>{
+      if(!v||typeof v!=="object"||Array.isArray(v))throw new Error("Restricciones de tarea no válidas.");
+      return Object.fromEntries(Object.entries(v).map(([m,days])=>{
+        if(!mids.includes(m)||["__proto__","constructor","prototype"].includes(m))throw new Error("Miembro desconocido en restricciones.");
+        return [m,checkedDays(days)];
+      }));
+    };
+    const next={name:raw.name,members:raw.members.map(m=>({id:String(m.id),name:String(m.name??""),share:Number(m.share),admin:m.admin===true,...(m.restrictedDays!=null?{restrictedDays:checkedDays(m.restrictedDays)}:{})})),
+      tasks:raw.tasks.map(t=>({id:String(t.id),name:String(t.name??""),minutes:Number(t.minutes),frequency:t.frequency,times:Number(t.times??1),days:t.frequency==="daily"?[0,1,2,3,4,5,6]:Array.isArray(t.days)?t.days:[],eligible:Array.isArray(t.eligible)?t.eligible:[],...(t.restrictions!=null?{restrictions:checkedRules(t.restrictions)}:{})}))};
     const linked=Object.keys(meta.links);
     if(linked.some(x=>!next.members.some(m=>m.id===x)))throw new Error("El JSON debe conservar los identificadores de los miembros vinculados.");
     next.pins=raw.pins && typeof raw.pins==="object"&&!Array.isArray(raw.pins)?raw.pins:{};

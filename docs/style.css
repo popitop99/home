@@ -44,3 +44,38 @@
 .danger-zone{border-color:#e6c6bd}.danger-zone h2{color:#a14435}.danger-zone p{max-width:680px;color:var(--muted)}
 .danger-btn{background:#a14435;color:white;border:1px solid #a14435;border-radius:9px;padding:10px 15px;font-weight:700}.danger-btn:hover{background:#86382c}
 @media(max-width:480px){.rename-form{grid-template-columns:1fr}.rename-form button{width:100%}}
+
+/* Weekly availability and effective task restrictions */
+.restriction-section{border-top:1px solid #dfe8df;padding-top:12px;display:grid;gap:8px;min-width:0}
+.member-daily{grid-column:1/-1}
+.restriction-section p{margin:0}
+.restriction-days{gap:5px}
+.restriction-days .check-line{padding:5px 8px;min-height:32px}
+.restriction-days .inherited-day{background:#eee5f8;border-color:#cdb4e9;color:#603a8a;cursor:default}
+.inherited-day input{accent-color:#7950a8;opacity:.8}
+.restriction-rows{display:grid;gap:7px}
+.restriction-line{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px;background:#fff;border:1px solid #e3ebe2;border-radius:9px}
+.restriction-person{font-weight:700;min-width:112px;flex:1;overflow-wrap:anywhere}
+.restriction-person small{display:block;font-size:10px;font-weight:500}
+.restriction-line .delete-btn{align-self:center}
+.restriction-add{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.restriction-add select{width:auto;max-width:100%;font-size:12px;min-width:165px}
+.restriction-add button:disabled{opacity:.5;cursor:not-allowed}
+.restrictions-dialog{width:min(980px,calc(100% - 24px));max-height:90dvh;padding:20px;overflow:auto}
+.restrictions-dialog>label{max-width:260px}
+.restriction-legend{display:flex;flex-wrap:wrap;gap:8px 14px;margin:12px 0;font-size:12px}
+.restriction-legend>span{display:inline-flex;gap:5px;align-items:center}
+.restriction-mark{display:inline-grid;place-items:center;width:25px;height:25px;border:1px solid transparent;border-radius:6px;font-style:normal;font-size:15px;font-weight:800;line-height:1}
+.restriction-mark.daily{background:#e8dcf7;color:#603a8a;border-color:#cdb4e9}
+.restriction-mark.task{background:#ffe5df;color:#a3392b;border-color:#edb8ac}
+.restriction-mark.available{background:#e4f2e7;color:#326750}
+.restriction-mark.unauthorized{background:#e3e7ec;color:#4e5967}
+.restriction-mark.inactive{background:#f5f6f5;color:#6b756d}
+.restrictions-table{min-width:550px;margin-top:0}
+.restrictions-table th,.restrictions-table td{padding:7px 8px}
+.restrictions-table .restriction-cell{min-width:35px;text-align:center}
+.restrictions-table thead th:nth-child(n+3){text-align:center}
+.restrictions-table .restriction-member{min-width:90px;white-space:normal;overflow-wrap:anywhere;vertical-align:top}
+.restrictions-table .restriction-global{font-weight:700}
+.restriction-group-start>*{border-top:2px solid #cbd9ce}
+@media(max-width:720px){.restrictions-dialog{padding:12px}.restriction-person{flex-basis:100%}.restriction-days .check-line{padding:4px 6px}}
